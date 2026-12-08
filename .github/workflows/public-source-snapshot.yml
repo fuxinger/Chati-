@@ -1,0 +1,30 @@
+name: Public source snapshot
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Download Reversa
+        run: |
+          set -euo pipefail
+          git clone https://github.com/sandeco/reversa.git source
+          cd source
+          git checkout --detach 0d4e01d9f28926ae1379cfc68f4588ce8e1026b0
+          test "$(git rev-parse HEAD^{tree})" = "aad50dc4c161c7bdf2dc4c9e2706ce2e17158b47"
+          git bundle create ../source.bundle --all HEAD
+          git archive --format=tar.gz --output=../source.tar.gz HEAD
+          cd ..
+          sha256sum source.bundle source.tar.gz > SHA256SUMS
+      - name: Upload archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reversa-source
+          path: |
+            source.bundle
+            source.tar.gz
+            SHA256SUMS
+          retention-days: 1
