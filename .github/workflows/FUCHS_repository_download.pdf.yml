@@ -1,0 +1,42 @@
+name: Public source snapshot (Reversa)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch pinned public Git objects without checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          commit=0d4e01d9f28926ae1379cfc68f4588ce8e1026b0
+          tree=aad50dc4c161c7bdf2dc4c9e2706ce2e17158b47
+          mkdir "$RUNNER_TEMP/fuchs-snapshot"
+          git init --bare "$RUNNER_TEMP/fuchs-snapshot/source.git"
+          cd "$RUNNER_TEMP/fuchs-snapshot/source.git"
+          git -c core.hooksPath=/dev/null -c protocol.file.allow=never fetch --no-tags --depth=1 https://github.com/sandeco/reversa.git "$commit"
+          test "$(git rev-parse FETCH_HEAD)" = "$commit"
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$tree"
+          git update-ref refs/heads/snapshot "$commit"
+          git symbolic-ref HEAD refs/heads/snapshot
+          git fsck --full
+          cd ..
+          git --git-dir=source.git ls-tree -r -z HEAD > tree.bin
+          printf '%s\n' "$commit" "$tree" > identity.txt
+          tar -czf "$RUNNER_TEMP/reversa-snapshot.tar.gz" source.git tree.bin identity.txt
+          cd "$RUNNER_TEMP"
+          sha256sum reversa-snapshot.tar.gz > reversa-snapshot.tar.gz.sha256
+      - name: Upload source object archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reversa-pinned-source
+          path: |
+            ${{ runner.temp }}/reversa-snapshot.tar.gz
+            ${{ runner.temp }}/reversa-snapshot.tar.gz.sha256
+          retention-days: 1
+          if-no-files-found: error
