@@ -1,30 +1,74 @@
-name: Public source snapshot
+name: Bounded public source snapshot
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Pinned public source target
+        required: true
+        type: choice
+        options: [jadx, reversa]
+  push:
+    branches: [main]
+    paths: ['.fuchs-relay/request.json']
 permissions:
   contents: read
+concurrency:
+  group: public-source-relay
+  cancel-in-progress: false
 jobs:
   snapshot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
-      - name: Download Reversa
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch allowlisted public Git revision without execution
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          git clone https://github.com/sandeco/reversa.git source
-          cd source
-          git checkout --detach 0d4e01d9f28926ae1379cfc68f4588ce8e1026b0
-          test "$(git rev-parse HEAD^{tree})" = "aad50dc4c161c7bdf2dc4c9e2706ce2e17158b47"
-          git bundle create ../source.bundle --all HEAD
-          git archive --format=tar.gz --output=../source.tar.gz HEAD
-          cd ..
-          sha256sum source.bundle source.tar.gz > SHA256SUMS
-      - name: Upload archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          target=$(python3 - <<'PY'
+          import json,os,re
+          if os.environ['EVENT_NAME']=='workflow_dispatch':
+              target=os.environ['MANUAL_TARGET']
+          else:
+              with open('.fuchs-relay/request.json',encoding='utf8') as f: r=json.load(f)
+              if set(r)!={'target','request_id'} or not isinstance(r['request_id'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',r['request_id']): raise SystemExit('invalid request')
+              target=r['target']
+          if target not in ('jadx','reversa'): raise SystemExit('unapproved target')
+          print(target)
+          PY
+          )
+          case "$target" in
+            jadx) repo=https://github.com/skylot/jadx.git; commit=af3b40a9ff3df5039ad5210ec636e296790ff3b8; tree=a7b45e28a356933fc4ab9e86e22ed4ae7e9f0cf2 ;;
+            reversa) repo=https://github.com/sandeco/reversa.git; commit=0d4e01d9f28926ae1379cfc68f4588ce8e1026b0; tree=aad50dc4c161c7bdf2dc4c9e2706ce2e17158b47 ;;
+            *) exit 2 ;;
+          esac
+          dest="$RUNNER_TEMP/source-snapshot"
+          mkdir -p "$dest"
+          cd "$(mktemp -d)"
+          git init --quiet
+          git -c protocol.file.allow=never fetch --no-tags --depth=1 "$repo" "$commit"
+          test "$(git rev-parse FETCH_HEAD)" = "$commit"
+          test "$(git rev-parse FETCH_HEAD^{tree})" = "$tree"
+          git ls-tree -rlz --full-tree "$commit" > "$dest/tree.nul"
+          python3 - "$dest/tree.nul" <<'PY'
+          import sys
+          rows=[x.split(b'\t',1)[0].split() for x in open(sys.argv[1],'rb').read().split(b'\0') if x]
+          if not rows or len(rows)>5000 or any(m not in (b'100644',b'100755') or k!=b'blob' for m,k,h,n in rows) or sum(int(n) for m,k,h,n in rows)>25000000: raise SystemExit('unsupported or oversized tree')
+          PY
+          git archive --format=tar "$commit" | gzip -n > "$dest/source.tar.gz"
+          test "$(stat -c %s "$dest/source.tar.gz")" -le 25000000
+          printf '%s\n%s\n%s\n' "$repo" "$commit" "$tree" > "$dest/provenance.txt"
+          cd "$dest"
+          sha256sum source.tar.gz tree.nul provenance.txt > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: reversa-source
-          path: |
-            source.bundle
-            source.tar.gz
-            SHA256SUMS
+          name: public-source-snapshot
+          path: ${{ runner.temp }}/source-snapshot/
           retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
