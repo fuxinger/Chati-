@@ -9,7 +9,14 @@ concurrency:
   group: fuchs-browser-pilot
   cancel-in-progress: false
 jobs:
-  chromium:
+  browser:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        engine: [chromium, firefox, webkit]
+    env:
+      FUCHS_ENGINE: ${{ matrix.engine }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -20,8 +27,8 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-venv"
           "$RUNNER_TEMP/browser-venv/bin/pip" install --disable-pip-version-check playwright==1.51.0
-          "$RUNNER_TEMP/browser-venv/bin/python" -m playwright install --with-deps chromium
-      - name: Run actual CP0112 file in Chromium
+          "$RUNNER_TEMP/browser-venv/bin/python" -m playwright install --with-deps "$FUCHS_ENGINE"
+      - name: Run exact corrected Eventbudget file
         run: |
           "$RUNNER_TEMP/browser-venv/bin/python" fuchs-pilot/browser/eventbudget_probe.py
       - name: Bound artifact size
@@ -36,7 +43,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && steps.bound.outputs.upload == 'yes'
         with:
-          name: fuchs-browser-evidence
+          name: fuchs-browser-evidence-${{ matrix.engine }}
           path: ${{ runner.temp }}/fuchs-browser-evidence/
           retention-days: 1
           if-no-files-found: warn

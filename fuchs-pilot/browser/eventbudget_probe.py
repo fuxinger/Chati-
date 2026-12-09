@@ -3,6 +3,8 @@ import base64, gzip, hashlib, json, os, sys, time
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 ROOT=Path(__file__).resolve().parent
+ENGINE=os.environ.get("FUCHS_ENGINE","chromium")
+assert ENGINE in ("chromium","firefox","webkit")
 OUT=Path(os.environ["RUNNER_TEMP"])/"fuchs-browser-evidence"
 OUT.mkdir(exist_ok=True)
 raw=gzip.decompress(base64.b64decode((ROOT/"eventbudget.html.gz.b64").read_text().strip(),validate=True))
@@ -14,7 +16,7 @@ raw=raw.replace(b"</style>",b".layout>*{min-width:0}.scroll{max-width:100%}.layo
 pin="59cd9b3077461aef58c2103e67832b2da5abcb136a4291f9c29a613d8aee1ea1"
 assert hashlib.sha256(raw).hexdigest()==pin
 app=OUT/"eventbudget.html";app.write_bytes(raw)
-report={"schema":1,"baseline_sha256":baseline_pin,"fixture_sha256":pin,"commit":os.environ.get("GITHUB_SHA"),"tests":[],"browser":None}
+report={"schema":1,"baseline_sha256":baseline_pin,"fixture_sha256":pin,"commit":os.environ.get("GITHUB_SHA"),"tests":[],"browser":None,"engine":ENGINE}
 def check(name,fn):
     t=time.monotonic()
     try:
@@ -123,7 +125,7 @@ def run(browser):
     ctx.close()
 try:
     with sync_playwright() as p:
-        browser=p.chromium.launch(headless=True)
+        browser=getattr(p,ENGINE).launch(headless=True)
         try:run(browser)
         finally:browser.close()
 except Exception as exc:
