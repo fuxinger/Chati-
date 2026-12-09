@@ -1,0 +1,79 @@
+name: Public coding agent source audit
+on:
+  push:
+    branches: [fuchs-actions-cp0113-p1a-openhands01]
+    paths: ['.github/workflows/public-agent-audit.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: canvas
+            repo: OpenHands/OpenHands
+            commit: 930e9feec643ab95868c8ebc5ac8abd2c5bf0f75
+            tree: 6ac166979fb4f7201a8f41317169ecc297cede29
+          - name: sdk
+            repo: OpenHands/software-agent-sdk
+            commit: e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+            tree: f4036a824035dd4f0b84600453261a4f0d6a99de
+    steps:
+      - name: Read pinned public source without running upstream code
+        shell: bash
+        env:
+          UPSTREAM: ${{ matrix.repo }}
+          REV: ${{ matrix.commit }}
+          TREE: ${{ matrix.tree }}
+        run: |
+          set -euo pipefail
+          dst="$RUNNER_TEMP/evidence"
+          mkdir -p "$dst"
+          cd "$(mktemp -d)"
+          git init --quiet
+          git -c protocol.file.allow=never fetch --no-tags --depth=1 "https://github.com/$UPSTREAM.git" "$REV"
+          test "$(git rev-parse FETCH_HEAD)" = "$REV"
+          test "$(git rev-parse FETCH_HEAD^{tree})" = "$TREE"
+          git ls-tree -rlz --full-tree "$REV" > "$dst/tree.nul"
+          python3 - "$dst" <<'PY'
+          import ast, collections, hashlib, json, os, pathlib, subprocess, sys
+          dst=pathlib.Path(sys.argv[1])
+          rows=[]
+          for r in (dst/'tree.nul').read_bytes().split(b'\0'):
+              if not r: continue
+              m,p=r.split(b'\t',1)
+              mode,kind,oid,size=m.decode().split()
+              rows.append(dict(path=p.decode(),mode=mode,kind=kind,blob=oid,size=int(size) if size.isdigit() else None))
+          assert len(rows)<=10000 and sum(r['size'] or 0 for r in rows)<=200_000_000
+          selected=[r for r in rows if r['mode'] in ('100644','100755') and r['kind']=='blob' and r['size']<=1_000_000 and pathlib.PurePosixPath(r['path']).suffix in ('.py','.ts','.tsx','.js','.jsx','.mjs','.md','.toml','.json','.yaml','.yml','.sh')]
+          files={}
+          for r in selected:
+              b=subprocess.check_output(['git','cat-file','blob',r['blob']])
+              assert hashlib.sha1(f'blob {len(b)}\0'.encode()+b).hexdigest()==r['blob']
+              r['sha256']=hashlib.sha256(b).hexdigest()
+              if r['path'].endswith('.py'):
+                  try:
+                      t=ast.parse(b)
+                      r['python']={'definitions':sum(isinstance(n,(ast.ClassDef,ast.FunctionDef,ast.AsyncFunctionDef)) for n in ast.walk(t)), 'imports':sorted({n.module or '' for n in ast.walk(t) if isinstance(n,ast.ImportFrom)}|{a.name for n in ast.walk(t) if isinstance(n,ast.Import) for a in n.names})}
+                  except (SyntaxError, ValueError) as exc: r['python_error']=str(exc)
+              # Capture only eligible tracked text files. No symlinks, binaries or git metadata.
+              files[r['path']]=b
+          import zipfile
+          with zipfile.ZipFile(dst/'source-text.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+              for p,b in files.items(): z.writestr(p,b)
+          report={'repo':os.environ['UPSTREAM'],'commit':os.environ['REV'],'tree':os.environ['TREE'],'tracked':len(rows),'selected_text':len(selected),'excluded':len(rows)-len(selected),'suffixes':dict(collections.Counter(pathlib.PurePosixPath(r['path']).suffix for r in rows)), 'python_parsed':sum('python' in r for r in rows),'python_errors':[r['path'] for r in rows if 'python_error' in r], 'inventory':rows,'upstream_executed':False}
+          (dst/'inventory.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps({k:v for k,v in report.items() if k!='inventory'}))
+          PY
+          cd "$dst"
+          sha256sum tree.nul inventory.json source-text.zip > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-agent-${{ matrix.name }}-source
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
