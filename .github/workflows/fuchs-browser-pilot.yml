@@ -22,14 +22,19 @@ jobs:
           "$RUNNER_TEMP/browser-venv/bin/pip" install --disable-pip-version-check playwright==1.51.0
           "$RUNNER_TEMP/browser-venv/bin/python" -m playwright install --with-deps chromium
       - name: Run actual CP0112 file in Chromium
-        run: "$RUNNER_TEMP/browser-venv/bin/python" fuchs-pilot/browser/eventbudget_probe.py
+        run: |
+          "$RUNNER_TEMP/browser-venv/bin/python" fuchs-pilot/browser/eventbudget_probe.py
       - name: Bound artifact size
+        id: bound
         if: always()
         run: |
           d="$RUNNER_TEMP/fuchs-browser-evidence"
-          if [ -d "$d" ]; then test "$(du -sb "$d" | cut -f1)" -le 2000000; fi
+          if [ -d "$d" ]; then
+            test "$(du -sb "$d" | cut -f1)" -le 2000000
+            echo "upload=yes" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: success() || failure()
+        if: always() && steps.bound.outputs.upload == 'yes'
         with:
           name: fuchs-browser-evidence
           path: ${{ runner.temp }}/fuchs-browser-evidence/
