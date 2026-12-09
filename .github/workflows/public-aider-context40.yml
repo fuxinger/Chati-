@@ -79,7 +79,7 @@ jobs:
                   rows.append(row);print(symbol,label,tokens,bool(hits),anchor,flush=True)
           out.write_bytes(stable({'corpus_sha256':pin,'file_count':len(files),'aider_commit':'5dc9490bb35f9729ef2c95d00a19ccd30c26339c','sdk_commit':'e2e9944c132c3f45e0e289390a5d7b9453e57e0c','rows':rows,'model_calls':0,'method':'actual get_repo_map, original active file and symbol context; file and symbol presence proxies, no repair or general agent evaluation'}))
           PY
-          env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u GITHUB_TOKEN .venv/bin/python "$work/probe.py" "$work/sdk" "$out/report.json"
+          env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u GITHUB_TOKEN .venv/bin/python -P "$work/probe.py" "$work/sdk" "$out/report.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
