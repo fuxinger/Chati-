@@ -1,0 +1,64 @@
+name: Public Gemini triage comparison 30
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-gemini-triage30.yml']
+permissions: {}
+jobs:
+  triage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Four bounded public-only model requests, no checkout
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OUT: ${{ runner.temp }}/gemini-triage30.json
+        run: |
+          python3 - <<'PY'
+          import json,os,pathlib,urllib.request,urllib.error,time,hashlib,sys
+          cases=json.loads("[{\"case\":\"completion\",\"symptom\":\"Three upstream tests for fish shell completion fail. Actual output is newline-separated plain, b, bee; expected plain,b followed by tab and bee. Bash and zsh tests pass.\",\"rows\":[[\"_compat\",45,0.46291,34],[\"core\",374,0.547723,1],[\"decorators\",17,0.273861,17],[\"globals\",2,0.258199,2],[\"parser\",61,0.29277,14],[\"shell_completion\",70,1,10],[\"testing\",149,1,2],[\"types\",21,0.264135,5],[\"utils\",31,0.547723,13]]},{\"case\":\"eof\",\"symptom\":\"Three upstream tests of chained commands using a file option with stdin ('-f -') fail. A callback iterates lines from the file, strips line endings, and processes optional strip/uppercase transformations; runner.invoke returns SystemExit(1) unexpectedly instead of successful output.\",\"rows\":[[\"_compat\",60,0.866025,16],[\"core\",438,1,5],[\"decorators\",51,0.522233,1],[\"exceptions\",11,1,8],[\"globals\",12,0.707107,4],[\"parser\",112,1,25],[\"testing\",132,1,4],[\"types\",41,0.866025,21],[\"utils\",23,0.866025,4]]}]")
+          out=pathlib.Path(os.environ["OUT"]); key=os.environ.get("GEMINI_API_KEY","")
+          assert key and key==key.strip()
+          report={"model":"gemini-3.5-flash-lite","attempts":0,"rows":[],"status":"started"}
+          def save():out.write_text(json.dumps(report,sort_keys=True,indent=2)+"\n")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          for c in cases:
+              paths=["src/click/"+x[0]+".py" for x in c["rows"]]
+              for mode in ["baseline","evidence"]:
+                  task={"symptom":c["symptom"],"candidate_files":paths}
+                  if mode=="evidence":
+                      task["runtime_evidence"]=[{"path":p,"executed_by_failed_tests":x[1],"max_ochiai":x[2],"lines_tied_at_file_max":x[3]} for p,x in zip(paths,c["rows"])]
+                      task["note"]="Coverage correlations are not causality; tied scores cannot distinguish lines."
+                  row={"case":c["case"],"mode":mode,"input_sha256":hashlib.sha256(json.dumps(task,sort_keys=True,separators=(",",":")).encode()).hexdigest(),"status":"started"}
+                  report["rows"].append(row);report["attempts"]+=1;save()
+                  prompt="You are triaging a real CLI library regression. Based only on the provided observations, choose up to three distinct candidate files in investigation priority order. Do not claim a root cause or propose commands. Return JSON only with key files (array of 1 to 3 candidate paths). "+json.dumps(task)
+                  body={"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"temperature":0,"maxOutputTokens":512,"responseMimeType":"application/json"}}
+                  try:
+                      req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",data=json.dumps(body).encode(),headers={"Content-Type":"application/json","x-goog-api-key":key},method="POST")
+                      start=time.monotonic()
+                      with opener.open(req,timeout=75) as r:row["http"]=r.status; d=json.loads(r.read(1000000))
+                      row["seconds"]=round(time.monotonic()-start,3)
+                      row["usage"]={k:v for k,v in d.get("usageMetadata",{}).items() if k in ("promptTokenCount","candidatesTokenCount","thoughtsTokenCount","totalTokenCount") and type(v) is int}
+                      candidate=d["candidates"][0]
+                      assert candidate.get("finishReason")=="STOP"
+                      answer=json.loads("".join(p.get("text","") for p in candidate["content"]["parts"] if not p.get("thought",False)))
+                      assert type(answer) is dict and set(answer)=={"files"}
+                      chosen=answer["files"]
+                      assert type(chosen) is list and 1<=len(chosen)<=3 and all(type(x) is str and x in paths for x in chosen) and len(set(chosen))==len(chosen)
+                      row["files"]=chosen;row["status"]="passed"
+                  except urllib.error.HTTPError as e:row["status"]="http_"+str(e.code)
+                  except Exception:row["status"]="transport_or_response_error"
+                  save()
+          report["status"]="passed" if all(r["status"]=="passed" for r in report["rows"]) else "incomplete";save()
+          print("Bounded public trial:",report["status"],"attempts",report["attempts"])
+          sys.exit(0 if report["status"]=="passed" else 1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-gemini-triage30
+          path: ${{ runner.temp }}/gemini-triage30.json
+          retention-days: 1
+          if-no-files-found: error
