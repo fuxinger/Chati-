@@ -1,0 +1,82 @@
+name: Public synthetic Gemini API probe
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-gemini-probe.yml']
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Bounded public-data API probe
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PROBE_OUT: ${{ runner.temp }}/gemini-probe.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, urllib.request, urllib.error, sys, time
+          out=pathlib.Path(os.environ["PROBE_OUT"])
+          report={"model":"gemini-3.8-flash","calls":0,"status":"started","checks":{},"usage":[]}
+          def save():
+              out.write_text(json.dumps(report,indent=2,sort_keys=True))
+          def stop(code):
+              report["status"]=code
+              save()
+              print("Probe status:",code)
+              sys.exit(1)
+          key=os.environ.get("GEMINI_API_KEY","")
+          if not key: stop("missing_secret")
+          def call(prompt):
+              report["calls"]+=1
+              save()
+              body={"contents":[{"role":"user","parts":[{"text":prompt}]}],"generationConfig":{"temperature":0,"maxOutputTokens":2048,"responseMimeType":"application/json"}}
+              req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",data=json.dumps(body).encode(),headers={"Content-Type":"application/json","x-goog-api-key":key},method="POST")
+              try:
+                  with urllib.request.urlopen(req,timeout=65) as r:
+                      d=json.loads(r.read(500000))
+              except urllib.error.HTTPError as e:
+                  stop("http_"+str(e.code))
+              except Exception:
+                  stop("transport_or_decode_error")
+              u=d.get("usageMetadata",{})
+              report["usage"].append({k:v for k,v in u.items() if k in ("promptTokenCount","candidatesTokenCount","thoughtsTokenCount","totalTokenCount") and type(v) is int})
+              try:
+                  c=d["candidates"][0]
+                  if c.get("finishReason")!="STOP": stop("incomplete_response")
+                  s="".join(p.get("text","") for p in c["content"]["parts"] if not p.get("thought",False))
+                  return json.loads(s)
+              except Exception:
+                  stop("invalid_model_json")
+          save()
+          # Generic synthetic graph only; never read repository files or send secrets in prompts.
+          a=call('You are a research planner. A software maintainer asks: Which modules might be affected if module core changes? Choose the appropriate method from lookup, impact, dependencies. Return only JSON object with keys method and module, using one method and module core.')
+          if a!={"method":"impact","module":"core"}: stop("unexpected_method_or_scope")
+          report["checks"]["model_selected_impact"]=True
+          # Actual deterministic tool execution, with independent expected answer below.
+          imports={"ui":["service"],"service":["core"],"core":[],"logger":[]}
+          affected=set()
+          front=["core"]
+          while front:
+              target=front.pop()
+              for source,targets in imports.items():
+                  if target in targets and source not in affected:
+                      affected.add(source);front.append(source)
+          result=sorted(affected)
+          report["checks"]["tool_result_correct"]=result==["service","ui"]
+          b=call("Use only this tool result: "+json.dumps({"changed":"core","affected":result,"unrelated":"logger"})+". Which modules might need review? Return JSON object with keys affected (array of module names) and unrelated (string). Do not include core itself.")
+          if not isinstance(b,dict) or set(b)!={"affected","unrelated"} or not isinstance(b["affected"],list) or len(b["affected"])!=2 or not all(isinstance(x,str) for x in b["affected"]) or sorted(b["affected"])!=result or b["unrelated"]!="logger": stop("unexpected_final_answer")
+          report["checks"]["model_used_tool_result"]=True
+          report["status"]="passed"
+          save()
+          print("Probe passed; two bounded model requests; no private source.")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-gemini-probe
+          path: ${{ runner.temp }}/gemini-probe.json
+          retention-days: 1
+          if-no-files-found: error
