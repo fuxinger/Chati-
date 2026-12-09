@@ -1,0 +1,40 @@
+name: Public Aider original repository-map tests
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-aider-repomap27.yml']
+permissions:
+  contents: read
+jobs:
+  original:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+          python-version: '3.12'
+      - name: Pinned Aider original tests (no credentials)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/aider27"
+          mkdir -p "$out"
+          cd "$(mktemp -d)"
+          git init -q
+          git -c protocol.file.allow=never fetch --depth=1 --no-tags https://github.com/Aider-AI/aider.git 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+          test "$(git rev-parse FETCH_HEAD)" = 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD HEAD^{tree} > "$out/revision.txt"
+          sha256sum requirements.txt tests/basic/test_repomap.py aider/repomap.py > "$out/source.sha256"
+          uv venv --python 3.12
+          uv pip install -e . pytest 2>&1 | tee "$out/install.log"
+          uv pip freeze > "$out/installed.txt"
+          env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u GITHUB_TOKEN LITELLM_LOCAL_MODEL_COST_MAP=True CI=true .venv/bin/python -m pytest -q tests/basic/test_repomap.py --junitxml="$out/junit.xml" 2>&1 | tee "$out/pytest.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-aider-repomap27
+          path: ${{ runner.temp }}/aider27/
+          retention-days: 1
+          if-no-files-found: error
