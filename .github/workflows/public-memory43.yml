@@ -1,0 +1,52 @@
+name: Public original persistent memory tests and budget boundary probe
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-memory43.yml']
+permissions: {}
+jobs:
+  memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+          python-version: '3.13'
+      - name: Original SDK persistent memory tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/memory43"
+          mkdir -p "$out"
+          cd "$(mktemp -d)"
+          git init -q
+          git fetch --no-tags --depth=1 https://github.com/OpenHands/software-agent-sdk.git e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          test "$(git rev-parse FETCH_HEAD^{tree})" = f4036a824035dd4f0b84600453261a4f0d6a99de
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD HEAD^{tree} > "$out/revision.txt"
+          uv sync --frozen --group dev > "$out/install.log" 2>&1
+          CI=true LITELLM_LOCAL_MODEL_COST_MAP=True UV_NO_SYNC=1 uv run --no-sync python -m pytest -q tests/sdk/context/test_memory.py tests/sdk/conversation/test_local_conversation_memory.py tests/sdk/io/test_memory_filestore.py tests/tools/project/test_project_memory_tools.py --junitxml="$out/junit.xml" 2>&1 | tee "$out/pytest.log"
+          cat > "$out/boundary.py" <<'PY'
+          import json,os,pathlib,tempfile
+          from openhands.sdk.context.memory import load_memory,MEMORY_INDEX_RELPATH
+          with tempfile.TemporaryDirectory() as td:
+              root=pathlib.Path(td);home=root/'home';workspace=root/'workspace'
+              home.mkdir();os.environ['HOME']=str(home);os.environ['OH_PERSISTENCE_DIR']=str(home)
+              paths=(home/'memory/MEMORY.md',workspace/MEMORY_INDEX_RELPATH)
+              for p in paths:
+                  p.parent.mkdir(parents=True,exist_ok=True);p.write_text('old fact\n'+'recent fact\n'*100,encoding='utf-8')
+              rows=[]
+              for cap in (0,1,60,150,300,6000):
+                  body=load_memory(workspace,char_budget=cap)
+                  rows.append({'budget':cap,'actual_characters':len(body),'within_budget':len(body)<=cap,'user_tier':'# User memory' in body,'project_tier':'# Project memory' in body,'truncated':'[earlier memory truncated]' in body})
+              print(json.dumps(rows,sort_keys=True))
+          PY
+          CI=true LITELLM_LOCAL_MODEL_COST_MAP=True UV_NO_SYNC=1 uv run --no-sync python -P "$out/boundary.py" > "$out/boundary.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-memory43
+          path: ${{ runner.temp }}/memory43/
+          retention-days: 1
+          if-no-files-found: error
