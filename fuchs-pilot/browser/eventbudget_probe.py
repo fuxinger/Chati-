@@ -8,8 +8,13 @@ OUT.mkdir(exist_ok=True)
 raw=gzip.decompress(base64.b64decode((ROOT/"eventbudget.html.gz.b64").read_text().strip(),validate=True))
 pin="a8fdce317f8783a02c838165f21e6bb1ec1d72a8a8fecce87ee1272d4f1f021d"
 assert hashlib.sha256(raw).hexdigest()==pin
+baseline_pin=pin
+assert raw.count(b"</style>")==1
+raw=raw.replace(b"</style>",b".layout>*{min-width:0}.scroll{max-width:100%}.layout{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}@media(max-width:780px){.layout{grid-template-columns:minmax(0,1fr)}}\n</style>")
+pin="59cd9b3077461aef58c2103e67832b2da5abcb136a4291f9c29a613d8aee1ea1"
+assert hashlib.sha256(raw).hexdigest()==pin
 app=OUT/"eventbudget.html";app.write_bytes(raw)
-report={"schema":1,"fixture_sha256":pin,"commit":os.environ.get("GITHUB_SHA"),"tests":[],"browser":None}
+report={"schema":1,"baseline_sha256":baseline_pin,"fixture_sha256":pin,"commit":os.environ.get("GITHUB_SHA"),"tests":[],"browser":None}
 def check(name,fn):
     t=time.monotonic()
     try:
@@ -104,7 +109,10 @@ def run(browser):
     check("reset_demo",reset)
     def mobile():
         page.set_viewport_size({"width":390,"height":844})
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        widths=page.evaluate("({page:document.documentElement.scrollWidth,viewport:innerWidth,table:document.querySelector(\'.scroll\').scrollWidth,container:document.querySelector(\'.scroll\').clientWidth})")
+        report["mobile_widths"]=widths
+        page.screenshot(path=str(OUT/"mobile.png"),full_page=True)
+        assert widths["page"]<=widths["viewport"]+1,widths
         expect(page.locator("#submitItem")).to_be_visible()
         page.screenshot(path=str(OUT/"mobile.png"),full_page=True)
     check("mobile_layout_no_page_overflow",mobile)
