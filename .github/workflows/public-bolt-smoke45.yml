@@ -1,0 +1,98 @@
+name: Public bolt.diy selector-corrected app creation smoke test
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-bolt-smoke45.yml']
+permissions: {}
+jobs:
+  original:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - name: bolt-diy
+            repo: stackblitz-labs/bolt.diy
+            commit: 5b1f276f26c0f116c88833ecf9d36c54a7f1135d
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Pinned public source inventory
+        shell: bash
+        env:
+          REPO: ${{ matrix.repo }}
+          REV: ${{ matrix.commit }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/bolt-smoke45-$NAME"
+          work="$RUNNER_TEMP/original45-$NAME"
+          mkdir -p "$out" "$work"
+          cd "$work"
+          git init -q
+          git fetch --depth=1 --no-tags "https://github.com/$REPO.git" "$REV"
+          test "$(git rev-parse FETCH_HEAD)" = "$REV"
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD HEAD^{tree} > "$out/revision.txt"
+          git ls-files -z > "$out/tracked-files.bin"
+          python3 - "$out" "$NAME" <<'PY'
+          import hashlib,json,pathlib,sys,zipfile,subprocess
+          out=pathlib.Path(sys.argv[1]); name=sys.argv[2]
+          files=subprocess.check_output(['git','ls-files','-z']).decode().split('\0')
+          records=[]; excluded=[]
+          with zipfile.ZipFile(out/'public-source.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(filter(None,files)):
+                  f=pathlib.Path(p)
+                  if (name=='dyad' and (p.startswith('src/pro/') or '/pro/' in p)) or f.is_symlink() or not f.is_file():
+                      excluded.append(p);continue
+                  if f.name.startswith('.env') or f.suffix.lower() in ('.pem','.p12','.key','.pfx'):
+                      excluded.append(p);continue
+                  if f.stat().st_size>2000000:
+                      excluded.append(p);continue
+                  b=f.read_bytes()
+                  if b'\0' in b:
+                      excluded.append(p);continue
+                  try:b.decode('utf-8')
+                  except UnicodeDecodeError:excluded.append(p);continue
+                  records.append({'path':p,'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest()})
+                  z.write(f,p)
+          (out/'inventory.json').write_text(json.dumps({'included':records,'excluded':excluded,'total_tracked':len(list(filter(None,files)))},sort_keys=True))
+          PY
+          node --version > "$out/node-version.txt"
+      - name: Original product lifecycle tests with replayed model responses
+        shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+          CI: 'true'
+          PLAYWRIGHT_RETRIES: '0'
+          HUSKY: '0'
+          ELECTRON_DISABLE_SECURITY_WARNINGS: 'true'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/bolt-smoke45-$NAME"
+          cd "$RUNNER_TEMP/original45-$NAME"
+          if [ "$NAME" = dyad ]; then
+            npm ci > "$out/install.log" 2>&1
+            mkdir -p userData
+            npm run build > "$out/build.log" 2>&1
+            npx --no-install playwright install chromium > "$out/browser.log" 2>&1
+            xvfb-run -a npm run e2e -- e2e-tests/chat_history.spec.ts e2e-tests/context_manage.spec.ts --retries=0 --reporter=json > "$out/e2e.json" 2>"$out/e2e.stderr"
+          else
+            npm install --global pnpm@12.21.0 > "$out/package-manager.log" 2>&1
+            pnpm install --frozen-lockfile > "$out/install.log" 2>&1
+            pnpm run build > "$out/build.log" 2>&1
+            pnpm exec playwright install chromium > "$out/browser.log" 2>&1
+            python3 -c 'import pathlib; p=pathlib.Path("e2e-tests/07-build-smoke.e2e.ts"); s=p.read_text(); old="textarea[placeholder*=\"help\"]"; new="textarea[placeholder=\"Describe what to build or change.\"]"; assert s.count(old)==2; assert "Describe what to build or change." in pathlib.Path("app/components/chat/ChatBox.tsx").read_text(); p.write_text(s.replace(old,new))'
+            git diff -- e2e-tests/07-build-smoke.e2e.ts > "$out/test-only.diff"
+            pnpm exec playwright test --config=playwright.config.e2e.ts --project=ci --retries=0 --reporter=json e2e-tests/07-build-smoke.e2e.ts > "$out/e2e.json" 2>"$out/e2e.stderr"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-bolt-smoke45-${{ matrix.name }}
+          path: ${{ runner.temp }}/bolt-smoke45-${{ matrix.name }}/
+          retention-days: 1
+          if-no-files-found: error
