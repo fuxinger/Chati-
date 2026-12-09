@@ -1,0 +1,94 @@
+name: Public original Aider multiple-import context benchmark
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-aider-multicontext41.yml']
+permissions: {}
+jobs:
+  navigation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+          python-version: '3.12'
+      - name: Pinned original open source tools only
+        shell: bash
+        env:
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+          PYTHONHASHSEED: '0'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/aider-multicontext41"
+          mkdir -p "$out"
+          work="$(mktemp -d)"
+          mkdir "$work/aider" "$work/sdk"
+          git -C "$work/aider" init -q
+          git -C "$work/aider" fetch --depth=1 --no-tags https://github.com/Aider-AI/aider.git 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+          git -C "$work/aider" checkout --detach FETCH_HEAD
+          test "$(git -C "$work/aider" rev-parse HEAD)" = 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+          test "$(git -C "$work/aider" rev-parse 'HEAD^{tree}')" = 3a8257195db51e5c5cd3680dfd2022027f9c7904
+          git -C "$work/sdk" init -q
+          git -C "$work/sdk" fetch --depth=1 --no-tags https://github.com/OpenHands/software-agent-sdk.git e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          git -C "$work/sdk" checkout --detach FETCH_HEAD
+          test "$(git -C "$work/sdk" rev-parse HEAD)" = e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          test "$(git -C "$work/sdk" rev-parse 'HEAD^{tree}')" = f4036a824035dd4f0b84600453261a4f0d6a99de
+          cd "$work/aider"
+          uv venv --python 3.12
+          uv pip install -e . > "$out/install.log" 2>&1
+          uv pip freeze > "$out/installed.txt"
+          cat > "$work/probe.py" <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess,sys
+          from aider.io import InputOutput
+          from aider.repomap import RepoMap
+          root=pathlib.Path(sys.argv[1]).resolve()
+          out=pathlib.Path(sys.argv[2])
+          def stable(o):return json.dumps(o,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          files=[]
+          for p in subprocess.check_output(['git','-C',str(root),'ls-files','-z']).decode().split('\0'):
+              if not p.endswith('.py') or not re.match(r'^openhands-[^/]+/openhands/',p) or p.endswith('/__init__.py'):continue
+              f=root/p
+              if f.stat().st_size>262144 or any(re.search(r'(^|[._-])(secret|secrets|credential|credentials|token|tokens|env|password|passwords)([._-]|$)',s.lower()) for s in p.split('/')):continue
+              files.append(p)
+          files.sort()
+          pin=sha(stable([[p,sha((root/p).read_bytes())] for p in files]))
+          assert len(files)==476 and pin=='065ff01c6289b4b9f89844c90f9df64b0dcd33359f20152455beb23487163e50', (len(files),pin)
+          from aider.models import Model
+          import tiktoken, urllib.request
+          cases=[["openhands-tools/openhands/tools/reaction/definition.py",["Action","ClassVar","Event","EventID","Field","Observation","ReactionEmoji","ReactionEvent","ReactionExecutor","Self","Sequence","TYPE_CHECKING","Text","ToolAnnotations","ToolDefinition","register_tool"]],["openhands-agent-server/openhands/agent_server/resolution_judge.py",["Awaitable","Callable","LLM","ResolutionJudge","ResolutionState","ResolutionVerdict","ServerStores","judge_resolution","resolution_judge","run_store"]],["openhands-agent-server/openhands/agent_server/workspace_router.py",["APIRouter","ConversationService","Depends","FileResponse","Invalid","LocalWorkspace","NotFound","Path","UUID","error_responses","get_conversation_service","get_logger"]],["openhands-sdk/openhands/sdk/subagent/registry.py",["Agent","AgentContext","AgentDefinition","Callable","LLMProfileStore","LLMSummarizingCondenser","NamedTuple","Path","RLock","TYPE_CHECKING","Tool","default_condenser","get_logger","list_registered_tools","load_available_skills","load_project_agents","load_user_agents","lru_cache","warn_deprecated"]],["openhands-sdk/openhands/sdk/tool/builtins/classify_and_switch_llm.py",["Action","ClassVar","ConversationState","Field","LLM","LocalConversation","Mapping","Message","MessageEvent","MetaProfile","MetaProfileStore","Observation","RouterLLM","Self","Sequence","TYPE_CHECKING","Text","TextContent","ToolAnnotations","ToolDefinition","ToolExecutor","content_to_str","create_subscription_llm_from_config","get_logger","register_tool"]],["openhands-sdk/openhands/sdk/profiles/agent_profile.py",["ACPServerKind","AgentKind","Annotated","Any","BaseModel","Callable","CondenserSettingsConfig","ConfigDict","CriticMode","Discriminator","Field","LLMSummarizingCondenserSettings","Literal","Mapping","Tag","Tool","TypeAdapter","UUID","ValidationError","VerificationSettings","drop_retired_tool_switches","field_validator","fold_retired_tool_switches","merge_duplicate_tools","model_validator","reject_builtin_params","uuid4"]],["openhands-sdk/openhands/sdk/agent/utils.py",["Annotated","Any","BaseModel","Collection","Condensation","CondenserBase","LLM","LLMConvertibleEvent","Message","TERMINAL_COMMAND_PREFIX_ALIASES","TOOL_NAME_ALIASES","TextContent","Union","View","get_args","get_origin","overload"]],["openhands-tools/openhands/tools/child_conversation/impl.py",["StartChildConversationAction","StartChildConversationObservation","StartChildConversationRequest","StartChildConversationResponse","TYPE_CHECKING","ToolExecutor","UUID","ValidationError","get_logger","internal_credential_headers"]],["openhands-sdk/openhands/sdk/marketplace/registry.py",["Marketplace","MarketplaceRegistration","PLUGIN_MANIFEST_DIRS","PLUGIN_MANIFEST_FILE","Path","PluginSource","agent_plugins","dataclass","fetch_plugin_with_resolution","get_logger","redact_url_credentials"]],["openhands-sdk/openhands/sdk/critic/impl/api/critic.py",["Any","CriticBase","CriticClient","CriticResult","Field","LLMConvertibleEvent","Sequence","SystemPromptEvent","TYPE_CHECKING","View","categorize_features"]],["openhands-agent-server/openhands/agent_server/experimental_features_router.py",["APIRouter","Conflict","Depends","ExperimentalFeature","ExperimentalFeatureUpdate","FileSettingsStore","NotFound","PersistedSettings","error_responses","experimental_feature_flags","find_experimental_feature","get_settings_store","is_enabled","run_store"]],["openhands-tools/openhands/tools/terminal/terminal/factory.py",["Literal","Mapping","SubprocessTerminal","TerminalSession","TmuxTerminal","WindowsTerminal","get_logger","sanitized_env"]]]
+          assert all(src in files for src,_ in cases)
+          model=Model('gpt-3.5-turbo')
+          enc=tiktoken.get_encoding('cl100k_base')
+          vocab=urllib.request.urlopen('https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken',timeout=30).read(2000000)
+          assert sha(vocab)=='223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7'
+          (out.parent/'cl100k_base.tiktoken').write_bytes(vocab)
+          rm=RepoMap(root=str(root),io=InputOutput(yes=True,pretty=False),main_model=model,map_tokens=1024)
+          rows=[]
+          for src,names in cases:
+              for cap in (1024,4096):
+                  chat=[str(root/src)]
+                  other=[str(root/p) for p in files if p!=src]
+                  requested=cap
+                  attempts=[]
+                  for i in range(6):
+                      rm.max_map_tokens=requested
+                      rendered=rm.get_repo_map(chat,other,mentioned_idents=set(names),force_refresh=True) or ''
+                      tokens=len(enc.encode_ordinary(rendered))
+                      attempts.append({'requested':requested,'tokens':tokens,'map':rendered,'sha256':sha(rendered.encode())})
+                      if tokens<=cap:break
+                      requested=max(1,min(requested-1,int(requested*cap/tokens*.97)))
+                  rows.append({'source':src,'mentioned_idents':names,'budget':cap,'attempts':attempts})
+                  print(src,cap,[(a['requested'],a['tokens']) for a in attempts],flush=True)
+          out.write_bytes(stable({'corpus_sha256':pin,'file_count':len(files),'aider_commit':'5dc9490bb35f9729ef2c95d00a19ccd30c26339c','sdk_commit':'e2e9944c132c3f45e0e289390a5d7b9453e57e0c','rows':rows,'model_calls':0,'encoding':'cl100k_base','tiktoken_version':tiktoken.__version__,'method':'actual get_repo_map active source and all imported names, shrink requested cap if measured tokens exceed nominal budget'}))
+          PY
+          env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u GITHUB_TOKEN .venv/bin/python -P "$work/probe.py" "$work/sdk" "$out/report.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-aider-multicontext41
+          path: ${{ runner.temp }}/aider-multicontext41/
+          retention-days: 1
+          if-no-files-found: error
+
