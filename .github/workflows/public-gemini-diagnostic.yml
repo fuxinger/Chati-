@@ -1,0 +1,88 @@
+name: Public Gemini connection diagnostic
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-gemini-diagnostic.yml']
+permissions: {}
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Bounded connection diagnostic
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PROBE_OUT: ${{ runner.temp }}/gemini-diagnostic.json
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, urllib.request, urllib.error, socket, ssl, time, sys
+          out=pathlib.Path(os.environ["PROBE_OUT"])
+          report={"status":"started","requests":[],"generation_calls":0}
+          def save():
+              out.write_text(json.dumps(report,indent=2,sort_keys=True))
+          def finish(status):
+              report["status"]=status; save(); print("Diagnostic:",status); sys.exit(0 if status=="passed" else 1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          key=os.environ.get("GEMINI_API_KEY","")
+          if not key: finish("missing_secret")
+          if key!=key.strip() or any(c in key for c in "\r\n"): finish("secret_whitespace")
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(path,body=None):
+              row={"operation":"list_models" if body is None else "generate","status":"started"}
+              report["requests"].append(row); save()
+              start=time.monotonic()
+              try:
+                  req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/"+path,data=None if body is None else json.dumps(body).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="GET" if body is None else "POST")
+                  with opener.open(req,timeout=25) as r:
+                      row["http"]=r.status
+                      raw=r.read(2000000)
+                  data=json.loads(raw)
+                  row["status"]="ok"
+                  return data
+              except urllib.error.HTTPError as e:
+                  row["http"]=e.code; row["status"]="http_error"
+                  try:
+                      err=json.loads(e.read(65536)).get("error",{})
+                      allowed={"UNAUTHENTICATED","PERMISSION_DENIED","INVALID_ARGUMENT","RESOURCE_EXHAUSTED","NOT_FOUND","UNAVAILABLE","DEADLINE_EXCEEDED","INTERNAL","FAILED_PRECONDITION"}
+                      if err.get("status") in allowed: row["api_status"]=err["status"]
+                      for item in err.get("details",[]):
+                          reason=item.get("reason")
+                          if reason in {"ACCESS_TOKEN_TYPE_UNSUPPORTED","API_KEY_INVALID","API_KEY_SERVICE_BLOCKED","SERVICE_DISABLED","API_KEY_HTTP_REFERRER_BLOCKED","API_KEY_IP_ADDRESS_BLOCKED"}: row["reason"]=reason
+                  except Exception: pass
+              except urllib.error.URLError as e:
+                  row["status"]="url_error"
+                  reason=e.reason
+                  row["category"]="dns" if isinstance(reason,socket.gaierror) else "tls" if isinstance(reason,ssl.SSLError) else "timeout" if isinstance(reason,TimeoutError) else "other"
+              except TimeoutError: row["status"]="timeout"
+              except ssl.SSLError: row["status"]="tls_error"
+              except (json.JSONDecodeError,UnicodeError): row["status"]="invalid_json"
+              except Exception: row["status"]="other_error"
+              finally:
+                  row["seconds"]=round(time.monotonic()-start,2); save()
+              return None
+          models=request("models?pageSize=100")
+          if models is None: finish("model_listing_failed")
+          allowed=["gemini-3.8-flash","gemini-3.6-flash","gemini-3.5-flash-lite"]
+          available={m.get("name","").removeprefix("models/") for m in models.get("models",[]) if "generateContent" in m.get("supportedGenerationMethods",[])}
+          report["available_allowlisted_models"]=[m for m in allowed if m in available]
+          if not report["available_allowlisted_models"]: finish("no_allowlisted_model_on_first_page")
+          model=report["available_allowlisted_models"][0]
+          report["model"]=model; report["generation_calls"]=1; save()
+          result=request("models/"+model+":generateContent",{"contents":[{"parts":[{"text":"Reply with exactly OK."}]}],"generationConfig":{"maxOutputTokens":512}})
+          if result is None: finish("generation_failed")
+          try:
+              c=result["candidates"][0]
+              response="".join(p.get("text","") for p in c["content"]["parts"] if not p.get("thought",False))
+              report["reply_ok"]=response.strip()=="OK"
+              report["finish_stop"]=c.get("finishReason")=="STOP"
+          except Exception: finish("response_structure_error")
+          finish("passed" if report["reply_ok"] and report["finish_stop"] else "unexpected_response")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-gemini-diagnostic
+          path: ${{ runner.temp }}/gemini-diagnostic.json
+          retention-days: 1
+          if-no-files-found: error
