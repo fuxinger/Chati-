@@ -1,0 +1,108 @@
+name: Public app-builder original source and application trials
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-app-builders45.yml']
+permissions: {}
+jobs:
+  originals:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - project: dyad
+            repository: https://github.com/dyad-sh/dyad.git
+            revision: 2213b02c46609ead2c83fc112c98b556e6b4404c
+            node: '24'
+          - project: bolt
+            repository: https://github.com/stackblitz-labs/bolt.diy.git
+            revision: 5b1f276f26c0f116c88833ecf9d36c54a7f1135d
+            node: '24'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      HUSKY: '0'
+      PLAYWRIGHT_RETRIES: '0'
+      PLAYWRIGHT_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/app-builder45/junit.xml
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Fetch immutable public original
+        shell: bash
+        env:
+          REPO: ${{ matrix.repository }}
+          REV: ${{ matrix.revision }}
+          PROJECT: ${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/app-builder45"
+          mkdir -p "$out" "$RUNNER_TEMP/original45"
+          cd "$RUNNER_TEMP/original45"
+          git init -q
+          git fetch --no-tags --depth=1 "$REPO" "$REV"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$REV"
+          git rev-parse HEAD HEAD^{tree} > "$out/revision.txt"
+          python - <<'PY'
+          import hashlib,json,os,pathlib,subprocess,zipfile
+          root=pathlib.Path.cwd();out=pathlib.Path(os.environ['RUNNER_TEMP'])/'app-builder45';project=os.environ['PROJECT']
+          entries=[]
+          with zipfile.ZipFile(out/'source.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+              for raw in subprocess.check_output(['git','ls-tree','-r','-z','HEAD']).split(b'\0'):
+                  if not raw:continue
+                  meta,name=raw.split(b'\t',1);mode,kind,blob=meta.decode().split();name=name.decode('utf-8')
+                  if kind!='blob':continue
+                  data=subprocess.check_output(['git','cat-file','blob',blob])
+                  assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==blob
+                  restricted=project=='dyad' and name.startswith('src/pro/') and name!='src/pro/LICENSE'
+                  text=not b'\0' in data[:8192] and len(data)<=2000000
+                  included=not restricted and text and mode!='120000'
+                  entries.append({'path':name,'blob':blob,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'included':included,'restricted':restricted})
+                  if included:z.writestr(name,data)
+          (out/'inventory.json').write_text(json.dumps({'project':project,'revision':os.environ['REV'],'entries':entries},sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-source45-${{ matrix.project }}
+          path: ${{ runner.temp }}/app-builder45/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Original application build and offline-model product tests
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.project }}
+          DYAD_DISABLE_TELEMETRY: '1'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/app-builder45"
+          cd "$RUNNER_TEMP/original45"
+          mkdir -p "$out/runtime"
+          export PLAYWRIGHT_JUNIT_OUTPUT_FILE="$out/runtime/junit.xml"
+          node --version > "$out/runtime/node.txt"
+          if [ "$PROJECT" = bolt ]; then
+            corepack enable
+            pnpm --version > "$out/runtime/package-manager.txt"
+            pnpm install --frozen-lockfile > "$out/runtime/install.log" 2>&1
+            pnpm exec playwright install --with-deps chromium > "$out/runtime/browser-install.log" 2>&1
+            pnpm run build > "$out/runtime/build.log" 2>&1
+            pnpm exec playwright test --config=playwright.config.e2e.ts --project=ci --retries=0 --reporter=line,junit 06-mocked-chat.e2e.ts 07-build-smoke.e2e.ts 2>&1 | tee "$out/runtime/test.log"
+          else
+            npm --version > "$out/runtime/package-manager.txt"
+            npm ci > "$out/runtime/install.log" 2>&1
+            npm run build > "$out/runtime/build.log" 2>&1
+            # Discover upstream product E2E cases for later review; do not run live-provider tests.
+            npx playwright test --list > "$out/runtime/e2e-list.log" 2>&1
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-runtime45-${{ matrix.project }}
+          path: ${{ runner.temp }}/app-builder45/runtime/
+          retention-days: 1
+          if-no-files-found: warn
