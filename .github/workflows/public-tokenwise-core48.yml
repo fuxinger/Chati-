@@ -1,0 +1,42 @@
+name: Public TokenWise original filters source 48
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-tokenwise-core48.yml']
+permissions: {}
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch pinned original core text files only
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/tokenwise-core48"
+          mkdir -p "$out"
+          cd "$(mktemp -d)"
+          git init -q
+          git fetch --depth=1 --no-tags https://github.com/HKUDS/TokenWise.git 250869e4dbf6794ea3b4290b2f529e700f6f758a
+          test "$(git rev-parse FETCH_HEAD^{tree})" = ac0942b9838e3d57a2ee4dcaa3e6645d37972fd8
+          git rev-parse FETCH_HEAD FETCH_HEAD^{tree} > "$out/revision.txt"
+          git ls-tree -r --name-only FETCH_HEAD > "$out/tree.txt"
+          python - "$out" <<'PY'
+          import hashlib,json,pathlib,re,subprocess,sys,zipfile
+          out=pathlib.Path(sys.argv[1]);rows=[];total=0
+          with zipfile.ZipFile(out/'source.zip','w',zipfile.ZIP_DEFLATED) as z:
+              for p in (out/'tree.txt').read_text().splitlines():
+                  if not re.fullmatch(r'[A-Za-z0-9._/-]+',p) or '..' in pathlib.PurePosixPath(p).parts:continue
+                  if not (p in ('LICENSE','README.md','packages/core/package.json') or p.startswith('packages/core/src/') and p.endswith(('.ts','.json'))):continue
+                  b=subprocess.check_output(['git','show','FETCH_HEAD:'+p]);total+=len(b)
+                  assert total<6000000 and len(b)<500000
+                  z.writestr(p,b);rows.append({'path':p,'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest(),'blob':subprocess.check_output(['git','rev-parse','FETCH_HEAD:'+p],text=True).strip()})
+          assert len(rows)>20 and any(x['path']=='LICENSE' for x in rows)
+          (out/'inventory.json').write_text(json.dumps(rows,sort_keys=True));print(len(rows),total)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tokenwise-core48
+          path: ${{ runner.temp }}/tokenwise-core48/
+          retention-days: 7
+          if-no-files-found: error
