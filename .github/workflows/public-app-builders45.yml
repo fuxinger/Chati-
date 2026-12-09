@@ -25,7 +25,6 @@ jobs:
       CI: 'true'
       HUSKY: '0'
       PLAYWRIGHT_RETRIES: '0'
-      PLAYWRIGHT_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/app-builder45/junit.xml
     steps:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
         with:
