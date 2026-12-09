@@ -1,0 +1,39 @@
+name: FUCHS Repair Desk browser pilot
+on:
+  push:
+    branches: [fuchs-upload-pilot-cp0109]
+    paths: ['fuchs-pilot/repair/**', '.github/workflows/fuchs-repair-probe.yml']
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Playwright
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser-venv"
+          "$RUNNER_TEMP/browser-venv/bin/pip" install --disable-pip-version-check playwright==1.51.0
+          "$RUNNER_TEMP/browser-venv/bin/python" -m playwright install --with-deps chromium
+      - name: Execute exact synthetic Repair Desk
+        run: |
+          "$RUNNER_TEMP/browser-venv/bin/python" fuchs-pilot/repair/probe.py
+      - name: Bound evidence
+        id: bound
+        if: always()
+        run: |
+          d="$RUNNER_TEMP/fuchs-repair-evidence"
+          if [ -d "$d" ]; then
+            test "$(du -sb "$d" | cut -f1)" -le 2000000
+            echo "upload=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.bound.outputs.upload == 'yes'
+        with:
+          name: fuchs-repair-evidence
+          path: ${{ runner.temp }}/fuchs-repair-evidence/
+          retention-days: 1
+          if-no-files-found: warn
