@@ -1,0 +1,121 @@
+name: Public historical regression localization
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-historical-bugs28.yml']
+permissions: {}
+jobs:
+  historical:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - case: branching
+            fix: 5872457bf3f40503502e1ed74c8ab8d4e6ce7f55
+            tests: networkx/algorithms/tree/tests/test_branchings.py
+          - case: parsing
+            fix: 88a0e7dab8427acbd92b0b20dc455ae0f1d163da
+            tests: networkx/algorithms/bipartite/tests/test_edgelist.py networkx/readwrite/tests/test_adjlist.py networkx/readwrite/tests/test_edgelist.py
+          - case: ismags
+            fix: 139259c6c5479b35ddde9318203ae715b25a3192
+            tests: networkx/algorithms/isomorphism/tests/test_ismags.py
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+          python-version: '3.12'
+      - name: Reproduce historical upstream bug and localize from execution
+        env:
+          FIX: ${{ matrix.fix }}
+          TESTS: ${{ matrix.tests }}
+          OUT: ${{ runner.temp }}/historical28
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          export WORKROOT="$(mktemp -d)"
+          cd "$WORKROOT"
+          uv venv --python 3.12
+          uv pip install pytest==9.0.2 pytest-cov==7.0.0 coverage==7.13.3 numpy==2.3.5 scipy==1.17.0 2>&1 | tee "$OUT/install.log"
+          uv pip freeze > "$OUT/installed.txt"
+          git init -q fixed
+          git -C fixed -c protocol.file.allow=never fetch --depth=2 --no-tags https://github.com/networkx/networkx.git "$FIX"
+          git -C fixed checkout --detach FETCH_HEAD
+          git -C fixed worktree add --detach "$WORKROOT/buggy" HEAD^
+          git -C fixed rev-parse HEAD HEAD^{tree} HEAD^ HEAD^^{tree} > "$OUT/revisions.txt"
+          cat > "$OUT/experiment.py" <<'PY'
+          import os, pathlib as p, json, subprocess as sp, sys, hashlib, math, re, time
+          import coverage
+          root=p.Path(os.environ["WORKROOT"]); out=p.Path(os.environ["OUT"]); fixed=root/"fixed"; buggy=root/"buggy"
+          fix=os.environ["FIX"]; files=os.environ["TESTS"].split()
+          def git(*args):return sp.check_output(["git","-C",str(fixed),*args],text=True).strip()
+          def sha(f):return hashlib.sha256(f.read_bytes()).hexdigest()
+          def dump(f,x):f.write_text(json.dumps(x,indent=2,sort_keys=True)+"\n")
+          parent=git("rev-parse","HEAD^"); assert git("rev-parse","HEAD")==fix
+          assert sp.check_output(["git","-C",str(buggy),"rev-parse","HEAD"],text=True).strip()==parent
+          plugin="""import json,os,pathlib
+          rows={}; ids=[]
+          def pytest_collection_finish(session): ids.extend(x.nodeid for x in session.items)
+          def pytest_runtest_logreport(report): rows.setdefault(report.nodeid,{})[report.when]=report.outcome
+          def pytest_sessionfinish(session,exitstatus): pathlib.Path(os.environ["RECEIPT"]).write_text(json.dumps({"ids":ids,"rows":rows,"exit":int(exitstatus)},sort_keys=True))
+          """
+          for path in files:
+              (buggy/path).write_bytes((fixed/path).read_bytes())
+          def run(name,work,cov):
+              d=out/name;d.mkdir()
+              (work/"receipt28.py").write_text(plugin)
+              env={k:os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL") if k in os.environ}
+              env.update(PYTHONPATH=str(work),PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",PYTHONDONTWRITEBYTECODE="1",PYTHONHASHSEED="0",RECEIPT=str(d/"receipt.json"),COVERAGE_FILE=str(d/"coverage.db"))
+              cmd=[sys.executable,"-B","-m","pytest","-q","-p","receipt28","--rootdir",str(work),"-o","cache_dir="+str(work/".cache")]
+              if cov:cmd+=["-p","pytest_cov.plugin","--cov=networkx","--cov-context=test","--cov-report="]
+              cmd+=files
+              start=time.monotonic()
+              with (d/"pytest.log").open("wb") as f:r=sp.run(cmd,cwd=work,env=env,stdout=f,stderr=sp.STDOUT,timeout=180)
+              receipt=json.loads((d/"receipt.json").read_text())
+              assert receipt["exit"]==r.returncode and len(set(receipt["ids"]))==len(receipt["ids"]) and set(receipt["ids"])==set(receipt["rows"])
+              outcomes={k:"failed" if "failed" in v.values() else "skipped" if "skipped" in v.values() else "passed" if v=={"setup":"passed","call":"passed","teardown":"passed"} else "unknown" for k,v in receipt["rows"].items()}
+              assert "unknown" not in outcomes.values()
+              return {"exit":r.returncode,"outcomes":outcomes,"seconds":round(time.monotonic()-start,3),"receipt_sha256":sha(d/"receipt.json"),"log_sha256":sha(d/"pytest.log")}
+          a=run("fixed",fixed,False);b=run("buggy",buggy,True)
+          assert a["exit"]==0 and b["exit"]==1 and a["outcomes"].keys()==b["outcomes"].keys()
+          F={k for k,v in b["outcomes"].items() if v=="failed"};P={k for k,v in b["outcomes"].items() if v=="passed"}
+          assert F and all(a["outcomes"][k]=="passed" for k in F)
+          assert {k for k,v in a["outcomes"].items() if v=="skipped"}=={k for k,v in b["outcomes"].items() if v=="skipped"}
+          data=coverage.CoverageData(basename=str(out/"buggy/coverage.db"));data.read()
+          rank=[]
+          for file in sorted(data.measured_files()):
+              path=p.Path(file).relative_to(buggy).as_posix()
+              if not path.startswith("networkx/") or "/tests/" in path or "/test_" in path:continue
+              for line,cs in data.contexts_by_lineno(file).items():
+                  ids={c[:-4] for c in cs if c.endswith("|run")}
+                  f=len(ids&F);passed=len(ids&P)
+                  if f:rank.append({"path":path,"line":line,"failing":f,"passing":passed,"score":f/math.sqrt(len(F)*(f+passed))})
+          rank.sort(key=lambda r:(-r["score"],r["path"],r["line"]))
+          dump(out/"ranking.json",rank)
+          # Ground truth consulted only after ranking is persisted.
+          diff=git("diff","--unified=0",parent,fix,"--","networkx")
+          targets=set();path=None
+          for line in diff.splitlines():
+              if line.startswith("--- a/"):path=line[6:]
+              elif line.startswith("@@") and path and "/tests/" not in path:
+                  m=re.match(r"@@ -(\d+)(?:,(\d+))? \+",line)
+                  if m:
+                      first=int(m[1]);count=int(m[2]) if m[2] is not None else 1
+                      targets.update((path,n) for n in range(first,first+count))
+          hits=[i+1 for i,r in enumerate(rank) if (r["path"],r["line"]) in targets]
+          # Score ties: report conservative rank as well.
+          best=rank[hits[0]-1]["score"] if hits else None
+          report={"schema":1,"fix":fix,"parent":parent,"tests":files,"test_file_sha256":{f:sha(fixed/f) for f in files},"fixed_passed":sum(v=="passed" for v in a["outcomes"].values()),"fixed_skipped":sum(v=="skipped" for v in a["outcomes"].values()),"buggy_passed":len(P),"buggy_failed":len(F),"failed_ids":sorted(F),"fixed_exit":a["exit"],"buggy_exit":b["exit"],"changed_old_lines":sorted(targets),"ranked_lines":len(rank),"first_changed_line_rank":min(hits) if hits else None,"worst_tie_rank":sum(r["score"]>=best for r in rank) if best is not None else None,"ranking_sha256":sha(out/"ranking.json"),"coverage_sha256":sha(out/"buggy/coverage.db"),"fixed_receipt_sha256":a["receipt_sha256"],"buggy_receipt_sha256":b["receipt_sha256"],"fixed_log_sha256":a["log_sha256"],"buggy_log_sha256":b["log_sha256"],"model_calls":0,"adoption_authorized":False}
+          dump(out/"report.json",report);print(json.dumps({k:v for k,v in report.items() if k not in ("changed_old_lines","failed_ids")},indent=2))
+          PY
+          .venv/bin/python "$OUT/experiment.py" 2>&1 | tee "$OUT/experiment.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: historical28-${{ matrix.case }}
+          path: ${{ runner.temp }}/historical28/
+          retention-days: 1
+          if-no-files-found: error
