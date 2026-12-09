@@ -1,0 +1,89 @@
+name: Public original research-agent source audit
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-research-agents47.yml']
+permissions: {}
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: gepa
+            repo: gepa-ai/gepa
+            rev: a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47
+          - id: aide
+            repo: WecoAI/aideml
+            rev: b39bb0e145e7785bcbc29e1b5d123f01d8f04c2c
+          - id: dgm
+            repo: jennyzzt/dgm
+            rev: a565fd2d1dca504ef5104a7cc0f3bdc4ab9b4fd2
+          - id: evo
+            repo: EvoScientist/EvoScientist
+            rev: 0547acf3fb17003584d29af7ea849bbe24159d4d
+          - id: rd
+            repo: microsoft/RD-Agent
+            rev: 484776c211e4fbbeef03e0ec00d6bbee7362a4f4
+          - id: scientist
+            repo: SakanaAI/AI-Scientist-v3
+            rev: 044f49632a10f5732af11d825e4eb27525e6200d
+          - id: deer
+            repo: bytedance/deer-flow
+            rev: 0c9dccd08a5c5956cb774021df12ce08502463c6
+    steps:
+      - name: Fetch pinned public sources without executing them
+        shell: bash
+        env:
+          ID: ${{ matrix.id }}
+          REPO: ${{ matrix.repo }}
+          REV: ${{ matrix.rev }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/original-$ID"
+          mkdir -p "$out"
+          cd "$(mktemp -d)"
+          git init -q
+          git fetch --depth=1 --no-tags "https://github.com/$REPO.git" "$REV"
+          test "$(git rev-parse FETCH_HEAD)" = "$REV"
+          git rev-parse FETCH_HEAD FETCH_HEAD^{tree} > "$out/revision.txt"
+          git ls-tree -r --name-only FETCH_HEAD > "$out/tree.txt"
+          python - "$out" "$ID" <<'PY'
+          import hashlib,json,pathlib,re,subprocess,sys,zipfile
+          out=pathlib.Path(sys.argv[1]);id=sys.argv[2]
+          exact={
+            'gepa':{'src/gepa/strategies/candidate_selector.py','src/gepa/gepa_utils.py','src/gepa/core/state.py'},
+            'aide':{'aide/agent.py','aide/journal.py','aide/utils/config.yaml'},
+            'dgm':{'DGM_outer.py'},
+            'evo':{'EvoScientist/subagents/research.yaml'},
+            'rd':{'rdagent/core/evolving_framework.py','rdagent/core/evaluation.py','rdagent/core/knowledge_base.py'},
+            'scientist':set(),'deer':set()}[id]
+          rows=[];total=0
+          with zipfile.ZipFile(out/'source.zip','w',zipfile.ZIP_DEFLATED) as z:
+              for p in (out/'tree.txt').read_text().splitlines():
+                  if not re.fullmatch(r'[A-Za-z0-9._/-]+',p) or '..' in pathlib.PurePosixPath(p).parts:continue
+                  root_license='/' not in p and (p.startswith('LICENSE') or p.startswith('COPYING') or p.startswith('NOTICE') or p=='README.md')
+                  relevant=p.endswith(('.py','.yaml','.yml')) and not ('test' in p.lower() or 'example' in p.lower()) and (
+                      id=='evo' and p.startswith('EvoScientist/') and any(w in p.lower() for w in ('memory','subagent','middleware','skill','agent.py'))
+                      or id=='rd' and p.startswith('rdagent/') and any(w in p.lower() for w in ('evolving','evolution','feedback'))
+                      or id=='scientist' and p.startswith('src/') and any(w in p.lower() for w in ('orchestrat','stage','experiment','eval','pipeline','runner'))
+                      or id=='deer' and p.startswith('backend/') and any(w in p.lower() for w in ('subagent','memory','sandbox','middleware','lead_agent')))
+                  if not (root_license or p in exact or relevant):continue
+                  n=int(subprocess.check_output(['git','cat-file','-s','FETCH_HEAD:'+p]))
+                  if n>300000 or total+n>6000000:continue
+                  b=subprocess.check_output(['git','show','FETCH_HEAD:'+p])
+                  z.writestr(p,b);total+=len(b)
+                  rows.append({'path':p,'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest(),'blob':subprocess.check_output(['git','rev-parse','FETCH_HEAD:'+p],text=True).strip()})
+          assert exact <= {x['path'] for x in rows}
+          assert any(x['path'].startswith(('LICENSE','COPYING')) for x in rows)
+          (out/'inventory.json').write_text(json.dumps(rows,sort_keys=True))
+          print(id,len(rows),total)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: research-agent47-${{ matrix.id }}
+          path: ${{ runner.temp }}/original-${{ matrix.id }}/
+          retention-days: 7
+          if-no-files-found: error
