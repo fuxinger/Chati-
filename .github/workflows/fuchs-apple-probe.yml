@@ -1,0 +1,36 @@
+name: FUCHS synthetic Apple capability probe
+on:
+  push:
+    branches: [fuchs-upload-pilot-cp0109]
+    paths: ['fuchs-pilot/apple/**', '.github/workflows/fuchs-apple-probe.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fuchs-apple-probe
+  cancel-in-progress: false
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and launch own synthetic simulator app
+        run: bash fuchs-pilot/apple/probe.sh
+      - name: Bound evidence size
+        if: always()
+        id: bound
+        run: |
+          d="$RUNNER_TEMP/fuchs-apple-evidence"
+          if [ -d "$d" ]; then
+            test "$(du -sk "$d" | cut -f1)" -le 2048
+            echo "upload=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.bound.outputs.upload == 'yes'
+        with:
+          name: fuchs-apple-probe
+          path: ${{ runner.temp }}/fuchs-apple-evidence/
+          retention-days: 1
+          if-no-files-found: warn
