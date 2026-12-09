@@ -1,0 +1,24 @@
+{
+  "scope": "Synthetic local repair desk; HTTP and SQLite; no public deployment",
+  "criteria": [
+    "login/logout",
+    "owner isolation",
+    "agent transitions and audit",
+    "CSRF and input rejection",
+    "optimistic stale conflict",
+    "HTML escaping",
+    "database restart",
+    "v1 migration preserves tickets and adds priority"
+  ],
+  "observed": {
+    "deliberate_negative_control": "7/8, owner isolation failed as expected",
+    "corrected": "8/8",
+    "integrated": "8/8",
+    "browser": "blocked by environment; not passed"
+  },
+  "limitations": [
+    "self-authored tests",
+    "no production security review",
+    "not a release"
+  ]
+}
