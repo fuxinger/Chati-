@@ -6,7 +6,7 @@ on:
         description: Pinned public source target
         required: true
         type: choice
-        options: [jadx, reversa, open-deep-research, werkzeug]
+        options: [jadx, reversa, open-deep-research, werkzeug, secure-json-parse]
   push:
     branches: [main]
     paths: ['.fuchs-relay/request.json']
@@ -38,7 +38,7 @@ jobs:
               with open('.fuchs-relay/request.json',encoding='utf8') as f: r=json.load(f)
               if set(r)!={'target','request_id'} or not isinstance(r['request_id'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',r['request_id']): raise SystemExit('invalid request')
               target=r['target']
-          if target not in ('jadx','reversa','open-deep-research','werkzeug'): raise SystemExit('unapproved target')
+          if target not in ('jadx','reversa','open-deep-research','werkzeug','secure-json-parse'): raise SystemExit('unapproved target')
           print(target)
           PY
           )
@@ -47,6 +47,7 @@ jobs:
             reversa) repo=https://github.com/sandeco/reversa.git; commit=0d4e01d9f28926ae1379cfc68f4588ce8e1026b0; tree=aad50dc4c161c7bdf2dc4c9e2706ce2e17158b47 ;;
             open-deep-research) repo=https://github.com/langchain-ai/open_deep_research.git; commit=1b7d2e80db9faa586165c60e09096dbbfd483a64; tree=3bf2795b06fbc76447511365df3b2c02743019b7 ;;
             werkzeug) repo=https://github.com/pallets/werkzeug.git; commit=0f43c6ebd426039e4b99ec22535c2c8a2ec2f69f; tree=4b3acc56108129ca17e4e2ca930870f667120e58 ;;
+            secure-json-parse) repo=https://github.com/fastify/secure-json-parse.git; commit=17b0c46516eb333de3627cd3a28f61a63ed51106; tree=779fc01ce8ee4c07228bedd24597456e017d1f04 ;;
             *) exit 2 ;;
           esac
           dest="$RUNNER_TEMP/source-snapshot"
