@@ -38,7 +38,9 @@ for name,expected in [("rank_bm25.py","d20a28e82d82520ff23a9f4684a26b01f5e8d7d7"
     f=rd/name;f.parent.mkdir(exist_ok=True);f.write_bytes(b)
 sys.path.insert(0,str(rd))
 from rank_bm25 import BM25Okapi
-original=runpy.run_path(str(rd/"tests/test_loading.py"))
+import importlib
+sys.path.insert(0,str(rd/"tests"))
+original=vars(importlib.import_module("test_loading"))
 tests=[]
 for name in ("test_corpus_loading","test_tokenizer"):
     original[name]();tests.append({"name":name,"pass":True})
