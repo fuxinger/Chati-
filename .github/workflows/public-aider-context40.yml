@@ -1,0 +1,89 @@
+name: Public original Aider context budget experiment
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-aider-context40.yml']
+permissions: {}
+jobs:
+  navigation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+          python-version: '3.12'
+      - name: Pinned original open source tools only
+        shell: bash
+        env:
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+          PYTHONHASHSEED: '0'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/aider-context40"
+          mkdir -p "$out"
+          work="$(mktemp -d)"
+          mkdir "$work/aider" "$work/sdk"
+          git -C "$work/aider" init -q
+          git -C "$work/aider" fetch --depth=1 --no-tags https://github.com/Aider-AI/aider.git 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+          git -C "$work/aider" checkout --detach FETCH_HEAD
+          test "$(git -C "$work/aider" rev-parse HEAD)" = 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+          test "$(git -C "$work/aider" rev-parse 'HEAD^{tree}')" = 3a8257195db51e5c5cd3680dfd2022027f9c7904
+          git -C "$work/sdk" init -q
+          git -C "$work/sdk" fetch --depth=1 --no-tags https://github.com/OpenHands/software-agent-sdk.git e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          git -C "$work/sdk" checkout --detach FETCH_HEAD
+          test "$(git -C "$work/sdk" rev-parse HEAD)" = e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          test "$(git -C "$work/sdk" rev-parse 'HEAD^{tree}')" = f4036a824035dd4f0b84600453261a4f0d6a99de
+          cd "$work/aider"
+          uv venv --python 3.12
+          uv pip install -e . > "$out/install.log" 2>&1
+          uv pip freeze > "$out/installed.txt"
+          cat > "$work/probe.py" <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess,sys
+          from aider.io import InputOutput
+          from aider.repomap import RepoMap
+          root=pathlib.Path(sys.argv[1]).resolve()
+          out=pathlib.Path(sys.argv[2])
+          def stable(o):return json.dumps(o,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          files=[]
+          for p in subprocess.check_output(['git','-C',str(root),'ls-files','-z']).decode().split('\0'):
+              if not p.endswith('.py') or not re.match(r'^openhands-[^/]+/openhands/',p) or p.endswith('/__init__.py'):continue
+              f=root/p
+              if f.stat().st_size>262144 or any(re.search(r'(^|[._-])(secret|secrets|credential|credentials|token|tokens|env|password|passwords)([._-]|$)',s.lower()) for s in p.split('/')):continue
+              files.append(p)
+          files.sort()
+          pin=sha(stable([[p,sha((root/p).read_bytes())] for p in files]))
+          assert len(files)==476 and pin=='065ff01c6289b4b9f89844c90f9df64b0dcd33359f20152455beb23487163e50', (len(files),pin)
+          from aider.models import Model
+          cases=[["openhands-agent-server/openhands/agent_server/errors.py","Invalid","openhands-sdk/openhands/sdk/errors.py"],["openhands-sdk/openhands/sdk/skills/skill.py","update_skills_repository","openhands-sdk/openhands/sdk/skills/utils.py"],["openhands-sdk/openhands/sdk/tool/tool.py","Action","openhands-sdk/openhands/sdk/tool/schema.py"],["openhands-sdk/openhands/sdk/workspace/base.py","DiscriminatedUnionMixin","openhands-sdk/openhands/sdk/utils/models.py"],["openhands-tools/openhands/tools/ask_user/definition.py","register_tool","openhands-sdk/openhands/sdk/tool/registry.py"],["openhands-sdk/openhands/sdk/llm/router/base.py","LLM","openhands-sdk/openhands/sdk/llm/llm.py"],["openhands-sdk/openhands/sdk/mcp/tool.py","_prioritize_schema_fields","openhands-sdk/openhands/sdk/tool/tool.py"],["openhands-tools/openhands/tools/message_edit/impl.py","find_edit","openhands-sdk/openhands/sdk/event/message_edit.py"],["openhands-workspace/openhands/workspace/apptainer/workspace.py","check_port_available","openhands-workspace/openhands/workspace/docker/workspace.py"],["openhands-sdk/openhands/sdk/workspace/remote/base.py","CommandResult","openhands-sdk/openhands/sdk/workspace/models.py"],["openhands-agent-server/openhands/agent_server/settings_router.py","get_settings_store","openhands-agent-server/openhands/agent_server/dependencies.py"],["openhands-sdk/openhands/sdk/context/condenser/no_op_condenser.py","CondenserBase","openhands-sdk/openhands/sdk/context/condenser/base.py"]]
+          assert all(src in files and dst in files for src,_,dst in cases)
+          model=Model('gpt-3.5-turbo')
+          rm=RepoMap(root=str(root),io=InputOutput(yes=True,pretty=False),main_model=model,map_tokens=1024)
+          rows=[]
+          for src,symbol,dst in cases:
+              for label,cap,active in [('symbol_1024',1024,False),('active_1024',1024,True),('active_4096',4096,True)]:
+                  rm.max_map_tokens=cap
+                  chat=[str(root/src)] if active else []
+                  other=[str(root/p) for p in files if not active or p!=src]
+                  rendered=rm.get_repo_map(chat,other,mentioned_idents={symbol},force_refresh=True) or ''
+                  # Aider's public original map emits file headers and source lines.
+                  lines=rendered.splitlines()
+                  heads=[(i,s.rstrip(':')) for i,s in enumerate(lines) if s.rstrip(':') in files]
+                  hits=[i for i,p in heads if p==dst]
+                  sections=[lines[i+1:next((j for j,_ in heads if j>i),len(lines))] for i in hits]
+                  anchor=any(re.search(r'(?<![A-Za-z0-9_])'+re.escape(symbol)+r'(?![A-Za-z0-9_])',s) for sec in sections for s in sec)
+                  tokens=model.token_count(rendered)
+                  assert isinstance(tokens,int) and tokens>=0
+                  row={'source':src,'symbol':symbol,'target':dst,'condition':label,'budget':cap,'actual_tokens':tokens,'target_file':bool(hits),'target_symbol':anchor,'map_files':len(heads),'map_sha256':sha(rendered.encode())}
+                  rows.append(row);print(symbol,label,tokens,bool(hits),anchor,flush=True)
+          out.write_bytes(stable({'corpus_sha256':pin,'file_count':len(files),'aider_commit':'5dc9490bb35f9729ef2c95d00a19ccd30c26339c','sdk_commit':'e2e9944c132c3f45e0e289390a5d7b9453e57e0c','rows':rows,'model_calls':0,'method':'actual get_repo_map, original active file and symbol context; file and symbol presence proxies, no repair or general agent evaluation'}))
+          PY
+          env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u GITHUB_TOKEN .venv/bin/python "$work/probe.py" "$work/sdk" "$out/report.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-aider-context40
+          path: ${{ runner.temp }}/aider-context40/
+          retention-days: 1
+          if-no-files-found: error
