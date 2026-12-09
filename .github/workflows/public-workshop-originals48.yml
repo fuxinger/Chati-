@@ -1,0 +1,95 @@
+name: Public research workshop candidate originals 48
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-workshop-originals48.yml']
+permissions: {}
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: deepcode
+            repo: HKUDS/DeepCode
+            rev: 9e327050cd7baab228b69ef82a0bb15fc3b8bf4d
+          - id: evoagentx
+            repo: ANative-Lab/EvoAgentX
+            rev: e3df900662443e94dd92141be5633b040a69a70a
+          - id: mini
+            repo: SWE-agent/mini-swe-agent
+            rev: 04d809ceab9df28f9adaed044884180159172930
+          - id: agentswe
+            repo: VectorSpaceLab/AgentSWE
+            rev: 7dd6607d39ca276a09cd60d591e38f098658ed3b
+          - id: programbench
+            repo: facebookresearch/ProgramBench
+            rev: 895f65916bc5ba34a915d36da321fde0301125ad
+          - id: inspect
+            repo: UKGovernmentBEIS/inspect_ai
+            rev: 0d05dbe266499082a23936fd4fb934d9a28503a2
+          - id: agentcompass
+            repo: open-compass/AgentCompass
+            rev: fdb9368c853b5b2b52b509085646959574ade5f6
+          - id: dspy
+            repo: stanfordnlp/dspy
+            rev: 4b5fe7c313e503739e4375b325ffbf0d2d55ea67
+          - id: tokenwise
+            repo: HKUDS/TokenWise
+            rev: 250869e4dbf6794ea3b4290b2f529e700f6f758a
+    steps:
+      - name: Inventory and archive selected public text source, no execution
+        shell: bash
+        env:
+          ID: ${{ matrix.id }}
+          REPO: ${{ matrix.repo }}
+          REV: ${{ matrix.rev }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/workshop-$ID"
+          mkdir -p "$out"
+          cd "$(mktemp -d)"
+          git init -q
+          git fetch --depth=1 --no-tags "https://github.com/$REPO.git" "$REV"
+          test "$(git rev-parse FETCH_HEAD)" = "$REV"
+          git rev-parse FETCH_HEAD FETCH_HEAD^{tree} > "$out/revision.txt"
+          git ls-tree -r --name-only FETCH_HEAD > "$out/tree.txt"
+          python - "$out" "$ID" <<'PY'
+          import hashlib,json,pathlib,re,subprocess,sys,zipfile
+          out=pathlib.Path(sys.argv[1]);id=sys.argv[2]
+          rows=[];total=0
+          files=(out/'tree.txt').read_text().splitlines()
+          with zipfile.ZipFile(out/'source.zip','w',zipfile.ZIP_DEFLATED) as z:
+              for p in files:
+                  if not re.fullmatch(r'[A-Za-z0-9._/-]+',p) or '..' in pathlib.PurePosixPath(p).parts:continue
+                  low=p.lower()
+                  root='/' not in p and (p.startswith(('LICENSE','COPYING','NOTICE')) or p in ('README.md','THIRD_PARTY.md','pyproject.toml'))
+                  text=p.endswith(('.py','.json','.md','.yaml','.yml','.toml','.sh'))
+                  relevant=text and (
+                      id=='mini' and (p.startswith('src/minisweagent/') or p.startswith('tests/'))
+                      or id=='agentswe' and (p.startswith('agentswe/') or p.endswith('/task.json') or (('dyad' in low or 'ai-scientist' in low) and not p.endswith('.jsonl')))
+                      or id=='programbench' and ('test' in low or 'eval' in low or 'task' in low or p.endswith('README.md'))
+                      or id=='deepcode' and (any(w in low for w in ('workflow','orchestrat','agent','memory','paper2code','reference','plan','prompt')) and not ('test' in low or 'example' in low))
+                      or id=='evoagentx' and p.startswith('evoagentx/') and any(w in low for w in ('workflow','optim','evaluator','evolution'))
+                      or id=='inspect' and p.startswith('src/inspect_ai/') and any(w in low for w in ('_task','_eval','_solver','_sandbox','_score','_approval'))
+                      or id=='agentcompass' and any(w in low for w in ('harness','benchmark','environment','runner')) and not 'test' in low
+                      or id=='dspy' and p.startswith('dspy/teleprompt/') 
+                      or id=='tokenwise' and any(w in low for w in ('context','memory','compress','agent','optim')) and not 'test' in low)
+                  if not(root or relevant):continue
+                  n=int(subprocess.check_output(['git','cat-file','-s','FETCH_HEAD:'+p]))
+                  if n>300000 or total+n>6000000:continue
+                  b=subprocess.check_output(['git','show','FETCH_HEAD:'+p])
+                  z.writestr(p,b);total+=len(b)
+                  rows.append({'path':p,'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest(),'blob':subprocess.check_output(['git','rev-parse','FETCH_HEAD:'+p],text=True).strip()})
+          assert rows
+          (out/'inventory.json').write_text(json.dumps(rows,sort_keys=True))
+          print(id,len(rows),total)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: workshop48-${{ matrix.id }}
+          path: ${{ runner.temp }}/workshop-${{ matrix.id }}/
+          retention-days: 7
+          if-no-files-found: error
