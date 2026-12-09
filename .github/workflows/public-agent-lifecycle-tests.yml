@@ -1,0 +1,40 @@
+name: Public coding agent lifecycle tests
+on:
+  push:
+    branches: [fuchs-actions-cp0113-p1a-openhands01]
+    paths: ['.github/workflows/public-agent-lifecycle-tests.yml']
+permissions:
+  contents: read
+jobs:
+  original-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+          python-version: '3.13'
+      - name: Pinned SDK and selected original offline tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/original-test-results"
+          mkdir -p "$out"
+          cd "$(mktemp -d)"
+          git init --quiet
+          git -c protocol.file.allow=never fetch --no-tags --depth=1 https://github.com/OpenHands/software-agent-sdk.git e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          test "$(git rev-parse FETCH_HEAD)" = e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          test "$(git rev-parse FETCH_HEAD^{tree})" = f4036a824035dd4f0b84600453261a4f0d6a99de
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD HEAD^{tree} > "$out/revision.txt"
+          sha256sum uv.lock > "$out/lock.sha256"
+          uv --version > "$out/uv-version.txt"
+          uv sync --frozen --group dev 2>&1 | tee "$out/install.log"
+          CI=true LITELLM_LOCAL_MODEL_COST_MAP=True UV_NO_SYNC=1 uv run --no-sync python -m pytest -q tests/cross/test_stuck_detector.py tests/cross/test_stuck_detector_config.py tests/sdk/conversation/local/test_stuck_detector_nudge.py tests/sdk/conversation/local/test_resume_damaged_event_file.py --junitxml="$out/junit.xml" 2>&1 | tee "$out/pytest.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-agent-lifecycle-tests
+          path: ${{ runner.temp }}/original-test-results/
+          retention-days: 1
+          if-no-files-found: warn
