@@ -1,0 +1,79 @@
+name: Public Gemini minimal diagnostic 32
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-gemini-diagnosis32.yml']
+permissions: {}
+jobs:
+  diagnosis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Isolated model availability probe
+        env:
+          OUT: ${{ runner.temp }}/diagnosis32
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error,time,pathlib
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          key=os.environ.get("GEMINI_API_KEY","")
+          base="https://generativelanguage.googleapis.com/v1beta/"
+          models=["gemini-3.5-flash-lite","gemini-3.1-flash-lite"]
+          out=pathlib.Path(os.environ["OUT"]);out.mkdir(parents=True,exist_ok=True)
+          r={"key_present":bool(key),"calls":[],"max_generation_calls":2,"no_paid_fallback":True}
+          def request(path,body=None):
+              rec={"operation":path.split("?")[0],"http":None}
+              r["calls"].append(rec)
+              t=time.monotonic()
+              try:
+                  req=urllib.request.Request(base+path,data=None if body is None else json.dumps(body).encode(),headers={"Content-Type":"application/json","x-goog-api-key":key})
+                  with urllib.request.build_opener(NoRedirect).open(req,timeout=35) as f:
+                      rec["http"]=f.status;return rec,json.loads(f.read(2000000))
+              except urllib.error.HTTPError as e:
+                  rec["http"]=e.code
+                  try:
+                      err=json.loads(e.read(16000)).get("error",{})
+                      s=err.get("status");rec["google_status"]=s if s in ("UNAVAILABLE","RESOURCE_EXHAUSTED","PERMISSION_DENIED","INVALID_ARGUMENT","NOT_FOUND","UNAUTHENTICATED","INTERNAL","FAILED_PRECONDITION") else "other"
+                      msg=str(err.get("message","")).lower()
+                      rec["high_demand_or_overload"]=any(x in msg for x in ("high demand","overload","capacity","temporarily unavailable","server busy"))
+                      rec["quota_mentioned"]="quota" in msg
+                      rec["billing_mentioned"]=any(x in msg for x in ("billing","credit","payment"))
+                  except Exception:rec["error_body"]="unparsed"
+                  return rec,None
+              except Exception as e:
+                  rec["transport_error"]=type(e).__name__;return rec,None
+              finally:rec["elapsed_seconds"]=round(time.monotonic()-t,3)
+          try:
+              if key:
+                  # Get exact model metadata before generation; no model response or secret is published.
+                  for model in models[:1]:
+                      rec,data=request("models/"+model)
+                      rec["model_matches"]=bool(data and data.get("name")=="models/"+model)
+                      rec["generation_supported"]=bool(data and "generateContent" in data.get("supportedGenerationMethods",[]))
+                  if rec["http"]==200 and rec["model_matches"] and rec["generation_supported"]:
+                      for i,model in enumerate(models):
+                          if i:
+                              check,meta=request("models/"+model)
+                              check["model_matches"]=bool(meta and meta.get("name")=="models/"+model)
+                              check["generation_supported"]=bool(meta and "generateContent" in meta.get("supportedGenerationMethods",[]))
+                              if check["http"]!=200 or not check["model_matches"] or not check["generation_supported"]:break
+                          rec,data=request("models/"+model+":generateContent",{"contents":[{"parts":[{"text":"Reply only with OK."}]}],"generationConfig":{"maxOutputTokens":128}})
+                          if data:
+                              parts=data.get("candidates",[{}])[0].get("content",{}).get("parts",[])
+                              rec["exact_ok"]="".join(p.get("text","") for p in parts if not p.get("thought",False)).strip()=="OK"
+                              rec["usage"]={k:v for k,v in data.get("usageMetadata",{}).items() if type(v) is int}
+                          if rec["http"]!=503:break
+          finally:
+              (out/"diagnosis.json").write_text(json.dumps(r,sort_keys=True,indent=2))
+              print("diagnostic saved; statuses", [c["http"] for c in r["calls"]])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: diagnosis32
+          path: ${{ runner.temp }}/diagnosis32/diagnosis.json
+          retention-days: 1
+          if-no-files-found: error
