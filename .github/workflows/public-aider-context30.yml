@@ -1,0 +1,67 @@
+name: Public Aider context comparison 30
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-aider-context30.yml']
+permissions: {}
+jobs:
+  rank:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+          python-version: '3.12'
+      - name: Original Aider ranker on identical public source corpus
+        env:
+          OUT: ${{ runner.temp }}/aider30
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          cd "$(mktemp -d)"
+          git init -q
+          git fetch --depth=1 --no-tags https://github.com/Aider-AI/aider.git 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+          git rev-parse HEAD HEAD^{tree} > "$OUT/revisions.txt"
+          uv venv --python 3.12
+          uv pip install -e . 2>&1 | tee "$OUT/install.log"
+          uv pip freeze > "$OUT/installed.txt"
+          export CORPUS="$(mktemp -d)"
+          uv pip install --target "$CORPUS" --no-deps networkx==3.6.1
+          cat > "$OUT/experiment.py" <<'PY'
+          import pathlib as P,os,hashlib,json,time,re
+          from aider.repomap import RepoMap
+          from aider.io import InputOutput
+          from aider.models import Model
+          import importlib.metadata
+          root=P.Path(os.environ["CORPUS"])
+          files=sorted(p for p in (root/"networkx").rglob("*.py") if "tests" not in p.relative_to(root).parts and p.name!="__init__.py" and p.stat().st_size<=262144)
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          pin=sha("".join(p.relative_to(root).as_posix()+"\0"+sha(p.read_bytes())+"\n" for p in files).encode())
+          assert len(files)==263 and pin=="c682e92efb397f757e449d4d8276462d53734bc89140871a0763f0fabbb001fd",(len(files),pin)
+          queries=json.loads("[\"find a shortest route through weighted edges with a priority queue\",\"order a directed acyclic graph so prerequisites appear before dependent vertices\",\"identify maximal groups of vertices that are mutually reachable in a directed graph\",\"find edges whose removal increases the number of connected components\",\"compute importance of a node through iterative random walk probability\",\"assign colors greedily so neighboring vertices have different colors\",\"find a set of mutually adjacent vertices that cannot be enlarged\",\"compute a minimum spanning tree by considering edges in ascending weight\",\"traverse vertices level by level starting from a source\",\"find whether two graphs have the same adjacency structure despite relabeled vertices\",\"find a maximum matching in a graph divided into two disjoint vertex sets\",\"compute the maximum amount of flow from a source to a sink using residual capacities\",\"empty_k_components\",\"atlas\",\"non_planar_multigraph\",\"line_inverse_line_complete\",\"pickle\",\"hamiltonian_cycle\",\"get_moral_graph\",\"hamiltonian_path\",\"minimum_weight_full_matching_incomplete_graph\",\"relabeling\",\"held_karp_ascent_fractional_asymmetric\",\"must_be_connected\",\"gh6787_and_edge_attribute_names\",\"harmonic_diameter_discrete\",\"HeapElement_iter\",\"modularity\",\"default_attribute\",\"three_node\",\"small_graph_true\",\"directed\",\"digraph\",\"getitem\",\"write_generate_edge_id_from_attribute\",\"multiedge\",\"graph_atlas\",\"effective_graph_resistance_empty\",\"connected_components\",\"null_graph\",\"no_covered_neighbors_with_labels\",\"ignore_selfloops\",\"line_inverse_line_multipartite\",\"nondecreasing_edges\",\"cache_dict_get_set_state\",\"failure_of_costs_too_high_when_iterations_low\",\"repr\",\"remove_root\"]")
+          r=RepoMap(main_model=Model("gpt-3.5-turbo"),root=str(root),io=InputOutput(),map_tokens=2048)
+          out=P.Path(os.environ["OUT"])
+          rows=[]
+          for i,q in enumerate(queries):
+              ids=set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*",q))
+              start=time.monotonic()
+              tags=r.get_ranked_tags([],list(map(str,files)),set(),ids)
+              paths=list(dict.fromkeys(t[0] for t in tags))
+              assert all(p in {f.relative_to(root).as_posix() for f in files} for p in paths)
+              rows.append({"index":i,"q":q,"hits":paths[:3],"seconds":round(time.monotonic()-start,3)})
+              (out/"ranking.json").write_text(json.dumps({"source_pin":pin,"documents":len(files),"aider_commit":"5dc9490bb35f9729ef2c95d00a19ccd30c26339c","rows":rows,"method":"original RepoMap.get_ranked_tags, unique first three file paths","model_calls":0},indent=2))
+              print(i,len(paths),flush=True)
+          assert len(rows)==48
+          PY
+          env -u GEMINI_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u GOOGLE_API_KEY -u GITHUB_TOKEN PYTHONHASHSEED=0 LITELLM_LOCAL_MODEL_COST_MAP=True CI=true .venv/bin/python "$OUT/experiment.py" 2>&1 | tee "$OUT/experiment.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-aider-context30
+          path: ${{ runner.temp }}/aider30/
+          retention-days: 1
+          if-no-files-found: error
