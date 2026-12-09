@@ -1,0 +1,44 @@
+name: FUCHS public retrieval lab 02
+on:
+  push:
+    branches: [fuchs-actions-cp0113-lab02]
+    paths: ['fuchs-public-lab/rank02/**', '.github/workflows/fuchs-public-rank02.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fuchs-public-rank02
+  cancel-in-progress: false
+jobs:
+  comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Retrieve and verify public upstream
+        shell: bash
+        run: |
+          src="$RUNNER_TEMP/rank02-source"
+          mkdir -p "$src/tests"
+          git init -q "$src"
+          git -C "$src" -c protocol.file.allow=never fetch --depth=1 --no-tags https://github.com/dorianbrown/rank_bm25.git 47aa3ddf8dc1ebeb7ef4e65f2b4536af44594099
+          test "$(git -C "$src" rev-parse FETCH_HEAD)" = 47aa3ddf8dc1ebeb7ef4e65f2b4536af44594099
+          test "$(git -C "$src" rev-parse FETCH_HEAD^{tree})" = 77eafe76bcae138c62ac46e53cb8029a02b7092a
+          for f in rank_bm25.py tests/test_loading.py LICENSE; do git -C "$src" show "FETCH_HEAD:$f" > "$src/$f"; done
+          test "$(git hash-object "$src/rank_bm25.py")" = d20a28e82d82520ff23a9f4684a26b01f5e8d7d7
+          test "$(git hash-object "$src/tests/test_loading.py")" = 97de83aedade0508232532b94f2808f52d7e1757
+      - name: Install pinned binary dependency
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rank02-env"
+          "$RUNNER_TEMP/rank02-env/bin/pip" install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+      - name: Execute public experiment and quality controls
+        run: |
+          "$RUNNER_TEMP/rank02-env/bin/python" -B fuchs-public-lab/rank02/probe.py "$RUNNER_TEMP/rank02-source" "$RUNNER_TEMP/rank02-evidence"
+          test "$(du -sb "$RUNNER_TEMP/rank02-evidence" | cut -f1)" -le 1000000
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fuchs-public-rank02
+          path: ${{ runner.temp }}/rank02-evidence/
+          retention-days: 1
+          if-no-files-found: error
