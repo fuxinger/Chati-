@@ -1,0 +1,42 @@
+name: FUCHS public reverse lab 02
+on:
+  push:
+    branches: [fuchs-actions-cp0113-reverse02]
+    paths: ['fuchs-public-lab/reverse02/**', '.github/workflows/fuchs-public-reverse02.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fuchs-public-reverse02
+  cancel-in-progress: false
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch pinned upstream source
+        run: |
+          git init -q "$RUNNER_TEMP/source"
+          git -C "$RUNNER_TEMP/source" fetch --depth=1 --no-tags https://github.com/dorianbrown/rank_bm25.git 47aa3ddf8dc1ebeb7ef4e65f2b4536af44594099
+          test "$(git -C "$RUNNER_TEMP/source" rev-parse FETCH_HEAD^{tree})" = 77eafe76bcae138c62ac46e53cb8029a02b7092a
+          git -C "$RUNNER_TEMP/source" show FETCH_HEAD:rank_bm25.py > "$RUNNER_TEMP/rank_bm25.py"
+      - name: Install pinned parsers and record wheels
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rev-env"
+          mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/wheels"
+          "$RUNNER_TEMP/rev-env/bin/pip" download --only-binary=:all: --no-deps -d "$RUNNER_TEMP/wheels" tree-sitter==0.25.0 tree-sitter-python==0.25.0 parso==0.8.7
+          (cd "$RUNNER_TEMP/wheels" && sha256sum *.whl) > "$RUNNER_TEMP/evidence/wheel-hashes.txt"
+          "$RUNNER_TEMP/rev-env/bin/pip" install --no-index --find-links "$RUNNER_TEMP/wheels" tree-sitter==0.25.0 tree-sitter-python==0.25.0 parso==0.8.7
+      - name: Static comparison and evidence recovery
+        run: |
+          "$RUNNER_TEMP/rev-env/bin/python" -B fuchs-public-lab/reverse02/probe.py "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/rank_bm25.py"
+          test "$(du -sb "$RUNNER_TEMP/evidence" | cut -f1)" -le 1000000
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fuchs-public-reverse02
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 1
+          if-no-files-found: error
