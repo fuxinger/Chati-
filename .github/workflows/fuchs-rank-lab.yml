@@ -1,0 +1,31 @@
+name: FUCHS pinned research ranking comparison
+on:
+  push:
+    branches: [fuchs-upload-pilot-cp0109]
+    paths: ['fuchs-pilot/rank-lab/**', '.github/workflows/fuchs-rank-lab.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fuchs-cp113-rank-lab
+  cancel-in-progress: false
+jobs:
+  rank:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install one pinned binary dependency in temporary environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rank-env"
+          "$RUNNER_TEMP/rank-env/bin/pip" install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+      - name: Fetch two pinned public sources and run reviewed comparison
+        run: |
+          "$RUNNER_TEMP/rank-env/bin/python" -B fuchs-pilot/rank-lab/probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fuchs-rank-lab
+          path: ${{ runner.temp }}/rank-evidence/
+          retention-days: 1
+          if-no-files-found: error

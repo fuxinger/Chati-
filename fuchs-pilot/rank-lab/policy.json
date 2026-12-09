@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "task": "CP0113-RANK-01",
+  "scope": "Werkzeug src/werkzeug/**/*.py, all regular tracked Python files; human-authored path labels, no independent gold set",
+  "cases": [
+    {
+      "id": "w01",
+      "q": "generate password hash",
+      "expected": [
+        "src/werkzeug/security.py"
+      ]
+    },
+    {
+      "id": "w02",
+      "q": "multipart form data parsing",
+      "expected": [
+        "src/werkzeug/formparser.py",
+        "src/werkzeug/sansio/multipart.py"
+      ]
+    },
+    {
+      "id": "w03",
+      "q": "proxy forwarded headers",
+      "expected": [
+        "src/werkzeug/middleware/proxy_fix.py"
+      ]
+    },
+    {
+      "id": "w04",
+      "q": "shared data static files",
+      "expected": [
+        "src/werkzeug/middleware/shared_data.py"
+      ]
+    },
+    {
+      "id": "w05",
+      "q": "dispatcher mount applications",
+      "expected": [
+        "src/werkzeug/middleware/dispatcher.py"
+      ]
+    },
+    {
+      "id": "w06",
+      "q": "parse accept language header",
+      "expected": [
+        "src/werkzeug/datastructures/accept.py",
+        "src/werkzeug/http.py"
+      ]
+    },
+    {
+      "id": "w07",
+      "q": "routing state machine matcher",
+      "expected": [
+        "src/werkzeug/routing/matcher.py"
+      ]
+    },
+    {
+      "id": "w08",
+      "q": "secure filename sanitize",
+      "expected": [
+        "src/werkzeug/utils.py"
+      ]
+    },
+    {
+      "id": "w09",
+      "q": "limited stream request body",
+      "expected": [
+        "src/werkzeug/wsgi.py"
+      ]
+    },
+    {
+      "id": "w10",
+      "q": "local stack context variable",
+      "expected": [
+        "src/werkzeug/local.py"
+      ]
+    },
+    {
+      "id": "w11",
+      "q": "range header content range",
+      "expected": [
+        "src/werkzeug/datastructures/range.py",
+        "src/werkzeug/http.py"
+      ]
+    },
+    {
+      "id": "w12",
+      "q": "http exception bad request",
+      "expected": [
+        "src/werkzeug/exceptions.py"
+      ]
+    },
+    {
+      "id": "n01",
+      "q": "quantum teleportation eigenvector",
+      "expected": []
+    },
+    {
+      "id": "n02",
+      "q": "heic photo geocoding",
+      "expected": []
+    },
+    {
+      "id": "n03",
+      "q": "without proxy headers",
+      "expected": []
+    },
+    {
+      "id": "n04",
+      "q": "",
+      "expected": []
+    }
+  ],
+  "rank_bm25": {
+    "repo": "https://github.com/dorianbrown/rank_bm25.git",
+    "commit": "47aa3ddf8dc1ebeb7ef4e65f2b4536af44594099",
+    "tree": "77eafe76bcae138c62ac46e53cb8029a02b7092a",
+    "max_bytes": 1000000
+  },
+  "werkzeug": {
+    "repo": "https://github.com/pallets/werkzeug.git",
+    "commit": "0f43c6ebd426039e4b99ec22535c2c8a2ec2f69f",
+    "tree": "4b3acc56108129ca17e4e2ca930870f667120e58",
+    "max_bytes": 25000000
+  }
+}
