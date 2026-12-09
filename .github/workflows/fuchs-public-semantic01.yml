@@ -1,0 +1,109 @@
+name: FUCHS public semantic lab 01
+on:
+  push:
+    branches: [fuchs-actions-cp0113-semantic01]
+    paths: ['.github/workflows/fuchs-public-semantic01.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fuchs-public-semantic01
+  cancel-in-progress: false
+jobs:
+  codeql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download verified public CodeQL Python bundle
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/codeql-tool" "$RUNNER_TEMP/codeql-evidence" "$RUNNER_TEMP/codeql-target" "$RUNNER_TEMP/codeql-queries"
+          curl -fsSL --max-time 30 https://api.github.com/repos/github/codeql-action/releases/tags/codeql-bundle-v2.27.6 > "$RUNNER_TEMP/release.json"
+          jq -e '.tag_name=="codeql-bundle-v2.27.6" and .draft==false' "$RUNNER_TEMP/release.json"
+          jq -e '[.assets[] | select(.name=="codeql-bundle-python-linux64.tar.zst")] | if length==1 then .[0] else error("unexpected asset count") end | {name, digest, size, browser_download_url}' "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/codeql-evidence/asset.json"
+          a="$RUNNER_TEMP/codeql-evidence/asset.json"
+          jq -e '.size>0 and .size<1000000000 and (.digest|test("^sha256:[0-9a-f]{64}$")) and (.browser_download_url=="https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-python-linux64.tar.zst")' "$a"
+          curl -fsSL --max-time 180 --max-filesize 1000000000 "$(jq -r .browser_download_url "$a")" -o "$RUNNER_TEMP/bundle.tar.zst"
+          echo "$(jq -r .digest "$a" | cut -d: -f2)  $RUNNER_TEMP/bundle.tar.zst" | sha256sum -c -
+          tar --zstd -xf "$RUNNER_TEMP/bundle.tar.zst" -C "$RUNNER_TEMP/codeql-tool"
+      - name: Analyze only the public fixture and check expected flows
+        run: |
+          set -euo pipefail
+          tool="$(find "$RUNNER_TEMP/codeql-tool" -type f -name codeql | head -n 1)"
+          test -x "$tool"
+          e="$RUNNER_TEMP/codeql-evidence"
+          cp fuchs-public-lab/semantic01/fixture.py "$RUNNER_TEMP/codeql-target/"
+          cp fuchs-public-lab/semantic01/return-flow.ql "$RUNNER_TEMP/codeql-queries/"
+          printf 'name: fuchs/public-flow-lab\nversion: 0.0.1\ndependencies:\n  codeql/python-all: "*"\n' > "$RUNNER_TEMP/codeql-queries/qlpack.yml"
+          cp "$RUNNER_TEMP/codeql-target/fixture.py" "$RUNNER_TEMP/codeql-queries/"*.ql "$RUNNER_TEMP/codeql-queries/qlpack.yml" "$e/"
+          "$tool" version --format=json > "$e/version.json"
+          "$tool" database create "$RUNNER_TEMP/db" --language=python --source-root="$RUNNER_TEMP/codeql-target" --threads=2 --ram=4096 --build-mode=none
+          "$tool" query run "$RUNNER_TEMP/codeql-queries/return-flow.ql" --database="$RUNNER_TEMP/db" --output="$RUNNER_TEMP/result.bqrs" --threads=2 --ram=4096
+          "$tool" bqrs decode "$RUNNER_TEMP/result.bqrs" --format=csv --output="$e/flows.csv"
+          python3 - "$e" <<'PY'
+          import csv,json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          rows=list(csv.reader((p/'flows.csv').open()))
+          got={tuple(map(int,r)) for r in rows[1:]}
+          expected={(3,1),(14,10)}
+          result={'task':'CP0113-ACTIONS-SEMANTIC-01','expected':sorted(expected),'observed':sorted(got),'tp':len(got&expected),'fp':len(got-expected),'fn':len(expected-got),'pass':got==expected}
+          (p/'report.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(result)
+          assert got==expected
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fuchs-public-semantic-codeql
+          path: ${{ runner.temp }}/codeql-evidence/
+          retention-days: 1
+          if-no-files-found: error
+  joern:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download and verify pinned Joern release
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/joern-tool" "$RUNNER_TEMP/joern-work" "$RUNNER_TEMP/joern-evidence" "$RUNNER_TEMP/joern-target"
+          curl -fsSL --max-time 240 --max-filesize 2000000000 https://github.com/joernio/joern/releases/download/v4.0.705/joern-cli-linux-x86_64.zip -o "$RUNNER_TEMP/joern.zip"
+          echo "eedd27ad2fa9a473c0a6723fff16ba51a15d009bbcc7fe3013d4f1db561032c3  $RUNNER_TEMP/joern.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/joern.zip" -d "$RUNNER_TEMP/joern-tool"
+      - name: Produce control and data dependence graphs for the public fixture
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/joern-evidence"
+          cp fuchs-public-lab/semantic01/fixture.py "$RUNNER_TEMP/joern-target/"
+          cp "$RUNNER_TEMP/joern-target/fixture.py" "$e/"
+          if [ -n "${JAVA_HOME_21_X64:-}" ]; then export JAVA_HOME="$JAVA_HOME_21_X64"; export PATH="$JAVA_HOME/bin:$PATH"; fi
+          java -version 2> "$e/java-version.txt"
+          parse="$(find "$RUNNER_TEMP/joern-tool" -name joern-parse -type f | head -n 1)"
+          test -x "$parse"
+          export_tool="$(dirname "$parse")/joern-export"
+          test -x "$export_tool"
+          cd "$RUNNER_TEMP/joern-work"
+          "$parse" "$RUNNER_TEMP/joern-target" --language PYTHONSRC -o cpg.bin > "$e/parse.log" 2>&1
+          "$export_tool" --repr cfg --out "$e/cfg" > "$e/cfg.log" 2>&1
+          "$export_tool" --repr ddg --out "$e/ddg" > "$e/ddg.log" 2>&1
+          python3 - "$e" <<'PY'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); result={}
+          for kind in ('cfg','ddg'):
+              files=list((p/kind).rglob('*.dot'))
+              result[kind]={'files':len(files),'bytes':sum(f.stat().st_size for f in files),'edges':sum(f.read_text().count('->') for f in files)}
+              assert result[kind]['files']>0 and result[kind]['edges']>0
+          (p/'report.json').write_text(json.dumps({'task':'CP0113-ACTIONS-SEMANTIC-01','joern':'4.0.705','graphs':result,'limitation':'Graph production only; not measured edge precision or recall.'},indent=2)+'\n')
+          PY
+          test "$(du -sb "$e" | cut -f1)" -le 1000000
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fuchs-public-semantic-joern
+          path: ${{ runner.temp }}/joern-evidence/
+          retention-days: 1
+          if-no-files-found: error
