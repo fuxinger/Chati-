@@ -1,0 +1,42 @@
+name: Public Dyad preview and repair original tests
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-dyad-preview46.yml']
+permissions: {}
+jobs:
+  dyad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Pinned public original, corrected setup and real preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/dyad-preview46"
+          mkdir -p "$out"
+          cd "$(mktemp -d)"
+          git init -q
+          git fetch --depth=1 --no-tags https://github.com/dyad-sh/dyad.git a95df88d7f40bcd7ac324c7f8f4d80b138fe61e7
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD^{tree})" = d98134f56d8eb2633936c9e720bbc20ba0840ddf
+          git rev-parse HEAD HEAD^{tree} > "$out/revision.txt"
+          node -v > "$out/node-version.txt"
+          npm -v >> "$out/node-version.txt"
+          npm ci --no-audit --no-fund > "$out/install.log" 2>&1
+          npm --prefix testing/fake-llm-server ci --no-audit --no-fund > "$out/fake-install.log" 2>&1
+          npm --prefix testing/fake-llm-server run build > "$out/fake-build.log" 2>&1
+          NODE_OPTIONS=--max-old-space-size=4096 npm run pre:e2e > "$out/build.log" 2>&1
+          npx playwright install --with-deps chromium > "$out/browser.log" 2>&1
+          git diff --exit-code > "$out/source-diff.log"
+          CI=true PLAYWRIGHT_RETRIES=0 PLAYWRIGHT_PARALLELISM=1 DEBUG=pw:browser PLAYWRIGHT_JSON_OUTPUT_NAME="$out/e2e.json" xvfb-run -a npx playwright test e2e-tests/approve.spec.ts e2e-tests/fix_error.spec.ts --grep 'write to index and check preview|^fix error with AI$' --workers=1 --reporter=json > "$out/test.stdout" 2> "$out/test.stderr"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-dyad-preview46
+          path: ${{ runner.temp }}/dyad-preview46/
+          retention-days: 7
+          if-no-files-found: error
