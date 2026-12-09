@@ -1,0 +1,104 @@
+name: Public coding agent typed event replay
+on:
+  push:
+    branches: [fuchs-actions-cp0113-p1a-openhands01]
+    paths: ['.github/workflows/public-agent-typed-replay.yml']
+permissions:
+  contents: read
+jobs:
+  original-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+          python-version: '3.13'
+      - name: Pinned SDK and selected original offline tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/original-test-results"
+          mkdir -p "$out"
+          cd "$(mktemp -d)"
+          git init --quiet
+          git -c protocol.file.allow=never fetch --no-tags --depth=1 https://github.com/OpenHands/software-agent-sdk.git e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          test "$(git rev-parse FETCH_HEAD)" = e2e9944c132c3f45e0e289390a5d7b9453e57e0c
+          test "$(git rev-parse FETCH_HEAD^{tree})" = f4036a824035dd4f0b84600453261a4f0d6a99de
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD HEAD^{tree} > "$out/revision.txt"
+          sha256sum uv.lock > "$out/lock.sha256"
+          uv --version > "$out/uv-version.txt"
+          uv sync --frozen --group dev 2>&1 | tee "$out/install.log"
+          cat > "$out/replay.py" <<'PY'
+          import json, uuid, os, pathlib, tempfile
+          from openhands.sdk.agent import Agent
+          from openhands.sdk.conversation.state import ConversationState
+          from openhands.sdk.conversation.stuck_detector import StuckDetector
+          from openhands.sdk.event import ActionEvent, AgentErrorEvent, MessageEvent, ObservationEvent
+          from openhands.sdk.llm import LLM, Message, MessageToolCall, TextContent
+          from openhands.sdk.workspace import LocalWorkspace
+          from openhands.tools.terminal.definition import TerminalAction, TerminalObservation
+          
+          def calls(n, args='read x', result='same', thought='same', parallel=False):
+              return [(args,result,'r0' if parallel else f'r{i}',str(i) if thought=='vary' else thought) for i in range(n)]
+          def alt():
+              return [(f'cmd {i%2}',f'result {i%2}',f'r{i}','same') for i in range(6)]
+          cases=[
+          ('single_call',calls(1),'NONE',None,0),
+          ('repeat_same_success',calls(4),'REVIEW',None,0),
+          ('repeat_same_with_progress',calls(4),'NONE',None,0),
+          ('repeat_success_progress_unknown',calls(4),'REVIEW',None,0),
+          ('changed_thought_same_error',calls(4,result='ERR:bad',thought='vary'),'REVIEW',None,0),
+          ('same_error_four_responses',calls(4,result='ERR:bad'),'REVIEW',None,0),
+          ('same_error_three_responses',calls(3,result='ERR:bad'),'NUDGE',None,0),
+          ('parallel_errors_single_response',calls(5,result='ERR:bad',parallel=True),'NONE',None,0),
+          ('parallel_success_single_response',calls(4,parallel=True),'NONE',None,0),
+          ('alternating_no_progress',alt(),'REVIEW',None,0),
+          ('alternating_with_progress',alt(),'NONE',None,0),
+          ('changing_results',[('read x',f'result {i}',f'r{i}','same') for i in range(6)],'NONE',None,0),
+          ('recovery_after_error',calls(4,result='ERR:bad')+[('read y','ok','r4','different')],'NONE',None,0),
+          ('resume_boundary',calls(4,result='ERR:bad')+[('read x','same','r4','same')],'NONE','resume',0),
+          ('new_user_boundary',calls(4)+[('read y','ok','r4','same')],'NONE','user',0),
+          ('agent_monologue',[],'REVIEW',None,3),
+          ('quality_stagnation_no_tool_loop',calls(1),'NONE',None,0),
+          ('quality_recovered',calls(1),'NONE',None,0),
+          ('service_outage_no_tool_loop',calls(1),'NONE',None,0),
+          ('missing_telemetry',calls(1),'NONE',None,0),
+          ('tool_and_quality_and_outage',calls(4,result='ERR:bad'),'REVIEW',None,0),
+          ('repeat_changed_thought_success',calls(4,thought='vary'),'REVIEW',None,0),
+          ('short_parallel_then_retry',calls(3,result='ERR:bad',parallel=True)+[('read x','ERR:bad','r1','same')],'NONE',None,0),
+          ]
+          def msg(role,text):
+              return MessageEvent(source=role,llm_message=Message(role='user' if role=='user' else 'assistant',content=[TextContent(text=text)]))
+          def replay(row):
+              name,seq,expected,boundary,messages=row
+              with tempfile.TemporaryDirectory() as td:
+                  state=ConversationState.create(id=uuid.uuid4(),agent=Agent(llm=LLM(model='gpt-4o-mini',usage_id='offline-replay')),workspace=LocalWorkspace(working_dir=td))
+                  d=StuckDetector(state)
+                  for i,(args,result,response,thought) in enumerate(seq):
+                      if boundary and i==4:
+                          if boundary=='resume': d.mark_resumed()
+                          else: state.events.append(msg('user','new request'))
+                      call=f'c{i}'
+                      a=ActionEvent(source='agent',thought=[TextContent(text=thought)],action=TerminalAction(command=args),tool_name='terminal',tool_call_id=call,tool_call=MessageToolCall(id=call,name='terminal',arguments=json.dumps({'command':args}),origin='completion'),llm_response_id=response)
+                      state.events.append(a)
+                      if result.startswith('ERR:'):
+                          state.events.append(AgentErrorEvent(source='agent',error=result[4:],tool_call_id=call,tool_name='terminal'))
+                      else:
+                          state.events.append(ObservationEvent(source='environment',observation=TerminalObservation.from_text(text=result,command=args,exit_code=0),action_id=a.id,tool_name='terminal',tool_call_id=call))
+                  for i in range(messages): state.events.append(msg('agent',f'message {i}'))
+                  result='REVIEW' if d.is_stuck() else 'NUDGE' if d.get_action_error_nudge() else 'NONE'
+                  return {'name':name,'expected':expected,'sdk':result,'event_count':len(state.events)}
+          rows=[replay(row) for row in cases]
+          print(json.dumps(rows,indent=2))
+          pathlib.Path(os.environ['REPLAY_OUT']).write_text(json.dumps({'real_sdk_events':True,'model_calls':0,'rows':rows},indent=2))
+          PY
+          REPLAY_OUT="$out/report.json" CI=true LITELLM_LOCAL_MODEL_COST_MAP=True UV_NO_SYNC=1 uv run --no-sync python "$out/replay.py" 2>&1 | tee "$out/replay.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-agent-typed-replay
+          path: ${{ runner.temp }}/original-test-results/
+          retention-days: 1
+          if-no-files-found: warn
