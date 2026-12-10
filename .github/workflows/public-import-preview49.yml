@@ -1,0 +1,88 @@
+name: Public original import-to-preview experiment
+on:
+  push:
+    branches: [fuchs-gemini-public-probe25]
+    paths: ['.github/workflows/public-import-preview49.yml']
+permissions: {}
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Pinned public source and actual local app runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/public-import49"
+          mkdir -p "$out"
+          work="$(mktemp -d)"
+          cd "$work"
+          git init -q dyad
+          git -C dyad fetch --depth=1 --no-tags https://github.com/dyad-sh/dyad.git a95df88d7f40bcd7ac324c7f8f4d80b138fe61e7
+          test "$(git -C dyad rev-parse FETCH_HEAD^{tree})" = d98134f56d8eb2633936c9e720bbc20ba0840ddf
+          git -C dyad rev-parse FETCH_HEAD FETCH_HEAD^{tree} > "$out/revision.txt"
+          git -C dyad checkout --detach FETCH_HEAD -- e2e-tests/fixtures/import-app/recorder
+          git -C dyad ls-tree -r FETCH_HEAD e2e-tests/fixtures/import-app/recorder > "$out/source-tree.txt"
+          mkdir tool
+          npm --prefix "$work/tool" install --ignore-scripts --no-audit --no-fund pnpm@11.1.2 playwright@1.52.0 > "$out/tools.log" 2>&1
+          export PATH="$work/tool/node_modules/.bin:$PATH"
+          cd "$work/dyad/e2e-tests/fixtures/import-app/recorder"
+          node -v > "$out/runtime.txt"
+          command -v pnpm >> "$out/runtime.txt"
+          pnpm --version >> "$out/runtime.txt"
+          pnpm install --frozen-lockfile --ignore-scripts > "$out/install.log" 2>&1
+          pnpm run build > "$out/build.log" 2>&1
+          "$work/tool/node_modules/.bin/playwright" install chromium > "$out/browser-install.log" 2>&1
+          pnpm run dev --host 127.0.0.1 --port 8080 > "$out/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:8080/ > "$out/page.html"; then break; fi
+            sleep 1
+          done
+          export PUBLIC_RESULT="$out/browser.json"
+          cd "$work/tool"
+          node - <<'JS'
+          const {chromium}=require('playwright');
+          const fs=require('node:fs');
+          (async()=>{
+            const checks={};let browser;
+            const expect=(name,ok)=>{checks[name]=Boolean(ok);if(!ok)throw Error(name)};
+            try {
+              browser=await chromium.launch({headless:true});
+              const page=await browser.newPage();
+              const errors=[];page.on('pageerror',e=>errors.push(e.message));
+              await page.goto('http://127.0.0.1:8080/',{waitUntil:'networkidle'});
+              expect('real_app_loaded',await page.getByRole('heading',{name:'Recorder Test App'}).isVisible());
+              expect('initial_signed_out',(await page.getByTestId('auth-state').textContent())==='Signed out');
+              await page.getByRole('button',{name:'Increment'}).click();
+              expect('increment',(await page.getByTestId('count').textContent())==='Count: 1');
+              await page.getByLabel('Name',{exact:true}).fill('Public test');
+              expect('fill',(await page.getByTestId('greeting').textContent())==='Hello, Public test');
+              await page.getByRole('checkbox',{name:'Subscribe'}).check();
+              expect('checkbox',await page.getByRole('checkbox',{name:'Subscribe'}).isChecked());
+              await page.getByLabel('Color').selectOption('green');
+              expect('selection',(await page.getByLabel('Color').inputValue())==='green');
+              await page.getByRole('button',{name:'Go to second'}).click();
+              expect('navigation',page.url().endsWith('/second')&&(await page.getByTestId('route').textContent())==='Route: /second');
+              await page.request.post('http://127.0.0.1:8080/api/auth/sign-in/email',{data:{email:'fixture@example.invalid'}});
+              await page.reload({waitUntil:'networkidle'});
+              expect('original_fixture_auth',(await page.getByTestId('auth-state').textContent())==='Signed in');
+              expect('no_page_errors',errors.length===0);
+            }finally{
+              if(browser)await browser.close();
+              fs.writeFileSync(process.env.PUBLIC_RESULT,JSON.stringify(checks,null,2));
+            }
+          })().catch(e=>{console.error(e.message);process.exitCode=1});
+          JS
+          git -C "$work/dyad" diff FETCH_HEAD --exit-code -- e2e-tests/fixtures/import-app/recorder > "$out/source-diff.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-import-preview49
+          path: ${{ runner.temp }}/public-import49/
+          retention-days: 7
+          if-no-files-found: error
