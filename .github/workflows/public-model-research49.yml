@@ -29,7 +29,7 @@ jobs:
           tag=r["tag_name"]; assert re.fullmatch(r"b[0-9]+",tag)
           a=next(x for x in r["assets"] if x["name"]==f"llama-{tag}-bin-ubuntu-x64.tar.gz")
           assert re.fullmatch(r"sha256:[0-9a-f]{64}",a.get("digest") or "")
-          assert a["browser_download_url"]==f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{a[\'name\']}"
+          assert a["browser_download_url"]=="https://github.com/ggml-org/llama.cpp/releases/download/"+tag+"/"+a["name"]
           pathlib.Path("runtime.url").write_text(a["browser_download_url"])
           pathlib.Path("runtime.sha").write_text(a["digest"].split(":")[1]+"  runtime.tar.gz\n")
           pathlib.Path("runtime-asset.json").write_text(json.dumps({k:a[k] for k in ("id","name","digest","browser_download_url","size")},indent=2))
