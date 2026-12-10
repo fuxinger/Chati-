@@ -24,7 +24,7 @@ jobs:
           git -C dyad fetch --depth=1 --no-tags https://github.com/dyad-sh/dyad.git a95df88d7f40bcd7ac324c7f8f4d80b138fe61e7
           test "$(git -C dyad rev-parse FETCH_HEAD^{tree})" = d98134f56d8eb2633936c9e720bbc20ba0840ddf
           git -C dyad rev-parse FETCH_HEAD FETCH_HEAD^{tree} > "$out/revision.txt"
-          git -C dyad checkout --detach FETCH_HEAD -- e2e-tests/fixtures/import-app/recorder
+          git -C dyad checkout FETCH_HEAD -- e2e-tests/fixtures/import-app/recorder
           git -C dyad ls-tree -r FETCH_HEAD e2e-tests/fixtures/import-app/recorder > "$out/source-tree.txt"
           mkdir tool
           npm --prefix "$work/tool" install --ignore-scripts --no-audit --no-fund pnpm@11.1.2 playwright@1.52.0 > "$out/tools.log" 2>&1
