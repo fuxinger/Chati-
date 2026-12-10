@@ -22,11 +22,11 @@ jobs:
           test "$(git -C dyad rev-parse FETCH_HEAD^{tree})" = d98134f56d8eb2633936c9e720bbc20ba0840ddf
           git -C dyad rev-parse FETCH_HEAD FETCH_HEAD^{tree} > "$out/source-revision.txt"
           # Binary identity is bound to the release metadata and the publisher's asset digest.
-          curl -fsSL --max-time 30 https://api.github.com/repos/ggml-org/llama.cpp/releases/latest -o release.json
+          curl -fsSL --max-time 30 https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b12649 -o release.json
           python - <<'PY'
           import json,re,pathlib
           r=json.load(open("release.json"))
-          tag=r["tag_name"]; assert re.fullmatch(r"b[0-9]+",tag)
+          tag=r["tag_name"]; assert tag=="b12649"
           a=next(x for x in r["assets"] if x["name"]==f"llama-{tag}-bin-ubuntu-x64.tar.gz")
           assert re.fullmatch(r"sha256:[0-9a-f]{64}",a.get("digest") or "")
           assert a["browser_download_url"]=="https://github.com/ggml-org/llama.cpp/releases/download/"+tag+"/"+a["name"]
