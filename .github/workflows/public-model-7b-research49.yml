@@ -21,22 +21,10 @@ jobs:
           git -C dyad fetch --depth=1 --no-tags https://github.com/dyad-sh/dyad.git a95df88d7f40bcd7ac324c7f8f4d80b138fe61e7
           test "$(git -C dyad rev-parse FETCH_HEAD^{tree})" = d98134f56d8eb2633936c9e720bbc20ba0840ddf
           git -C dyad rev-parse FETCH_HEAD FETCH_HEAD^{tree} > "$out/source-revision.txt"
-          # Binary identity is bound to the release metadata and the publisher's asset digest.
-          curl -fsSL --max-time 30 https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b12649 -o release.json
-          python - <<'PY'
-          import json,re,pathlib
-          r=json.load(open("release.json"))
-          tag=r["tag_name"]; assert tag=="b12649"
-          a=next(x for x in r["assets"] if x["name"]==f"llama-{tag}-bin-ubuntu-x64.tar.gz")
-          assert a.get("digest")=="sha256:619afdef397198af6f03aa5ed892e5d1cf6e156b2c4183a10ee38d0e04840fe1"
-          assert a["browser_download_url"]=="https://github.com/ggml-org/llama.cpp/releases/download/"+tag+"/"+a["name"]
-          pathlib.Path("runtime.url").write_text(a["browser_download_url"])
-          pathlib.Path("runtime.sha").write_text(a["digest"].split(":")[1]+"  runtime.tar.gz\n")
-          pathlib.Path("runtime-asset.json").write_text(json.dumps({k:a[k] for k in ("id","name","digest","browser_download_url","size")},indent=2))
-          PY
-          cp runtime-asset.json "$out/"
-          curl -fsSL --max-time 180 "$(cat runtime.url)" -o runtime.tar.gz
-          sha256sum -c runtime.sha
+          # Reuse the exact CPU artifact verified by the successful 1.5B trial.
+          echo '{"name":"llama-b12649-bin-ubuntu-x64.tar.gz","digest":"sha256:619afdef397198af6f03aa5ed892e5d1cf6e156b2c4183a10ee38d0e04840fe1","browser_download_url":"https://github.com/ggml-org/llama.cpp/releases/download/b12649/llama-b12649-bin-ubuntu-x64.tar.gz","id":781895529,"size":23297314}' > "$out/runtime-asset.json"
+          curl -fsSL --max-time 180 https://github.com/ggml-org/llama.cpp/releases/download/b12649/llama-b12649-bin-ubuntu-x64.tar.gz -o runtime.tar.gz
+          echo '619afdef397198af6f03aa5ed892e5d1cf6e156b2c4183a10ee38d0e04840fe1  runtime.tar.gz' | sha256sum -c -
           mkdir runtime
           tar -xzf runtime.tar.gz -C runtime --no-same-owner --no-same-permissions
           bin="$(find "$work/runtime" -type f -name llama-server -print -quit)"
